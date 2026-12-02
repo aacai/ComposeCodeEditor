@@ -108,6 +108,8 @@ class NativeEditorViewModel(
 
     private var foldJob: Job? = null
 
+    private var languageSwitchJob: Job? = null
+
     private var pendingFilePath: String? = null
 
     private var pendingSession: EditorSession? = null
@@ -754,19 +756,58 @@ class NativeEditorViewModel(
 
     private fun handleLanguageChanged(language: EditorLanguage) {
         highlightJob?.cancel()
+        foldJob?.cancel()
+        languageSwitchJob?.cancel()
+        val current = _state.value
+        val lines = current.content.getLines()
+        // 高亮器创建 + 缓存重置保持同步：语言状态与缓存对 UI/测试立即可用。
+        // 缓存重置不再逐行预分配（见 HighlightCache.resetForLanguageSwitch），主线程只做 O(1) clear。
         highlighter = SyntaxHighlighterRegistry.resolve(language)
-        highlightCache.setHighlighter(highlighter)
-        val lines = _state.value.content.getLines()
-        highlightCache.prefill(lines)
+        highlightCache.resetForLanguageSwitch(highlighter, lines.size)
         _state.value =
-            _state.value.copy(
+            current.copy(
                 language = language,
-                highlightVersion = _state.value.highlightVersion + 1,
+                highlightVersion = current.highlightVersion + 1,
                 canUndo = undoManager.canUndo,
                 canRedo = undoManager.canRedo,
             )
-        startIncrementalHighlight(lines)
-        refreshFolds(lines)
+        // 其余重活挪后台：全文 token 化 + 折叠区间扫描，避免切语言瞬间掉帧。
+        languageSwitchJob =
+            viewModelScope.launch(defaultDispatcher) {
+                try {
+                    startIncrementalHighlight(lines)
+                    refreshFoldsAfterLanguageSwitch(lines, language)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    reportError("LanguageSwitch", t)
+                }
+            }
+    }
+
+    /** 后台算折叠区间，回主线程只做一次状态写入；语言切换时用新语言检测。 */
+    private suspend fun refreshFoldsAfterLanguageSwitch(
+        lines: List<String>,
+        language: EditorLanguage,
+    ) {
+        val state = _state.value
+        if (!state.performanceMode.enableCodeFolding) {
+            if (state.foldRegions.isNotEmpty() || state.collapsedFolds.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    _state.value = _state.value.copy(foldRegions = emptyList(), collapsedFolds = emptySet())
+                }
+            }
+            return
+        }
+        val regions = CodeFolding.detect(lines, language)
+        val validStarts = regions.mapTo(mutableSetOf()) { it.startLine }
+        val collapsed = state.collapsedFolds.filterTo(mutableSetOf()) { it in validStarts }
+        if (regions == state.foldRegions && collapsed == state.collapsedFolds) return
+        withContext(Dispatchers.Main) {
+            val latest = _state.value
+            if (latest.language != language) return@withContext
+            _state.value = latest.copy(foldRegions = regions, collapsedFolds = collapsed)
+        }
     }
 
     private fun handleSearchQueryChanged(query: String) {
@@ -1616,7 +1657,7 @@ class NativeEditorViewModel(
 
             withContext(ioDispatcher) {
                 val size = fileSystem.metadata(path.toPath()).size ?: 0L
-                detectedLanguage = EditorLanguage.fromExtension(path.substringAfterLast('.', ""))
+                detectedLanguage = EditorLanguage.fromFileName(path)
 
                 // 预判性能模式
                 val estimatedMode = LargeFileStrategy.getPerformanceMode(size)
@@ -2640,7 +2681,7 @@ class NativeEditorViewModel(
                 // 草稿里保留的是用户选的风格，磁盘那份才是基线；只改风格没改字面也要算已修改
                 val separator = session?.lineSeparator ?: LineSeparator.detect(draftText)
                 val originalSeparator = LineSeparator.detect(diskText)
-                val language = session?.language ?: EditorLanguage.fromExtension(filePath.substringAfterLast('.', ""))
+                val language = session?.language ?: EditorLanguage.fromFileName(filePath)
                 installDocument(
                     newContent = LineBufferFactory.create(lfDraft),
                     filePath = filePath,

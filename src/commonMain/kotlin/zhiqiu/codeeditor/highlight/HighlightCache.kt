@@ -194,6 +194,30 @@ class HighlightCache(
         highlighter = newHighlighter
     }
 
+    /**
+     * 语言切换专用：原子替换高亮器并作废全部缓存。
+     * 只恢复脊长度，token 内容留给后台按视口增量填充。
+     */
+    fun resetForLanguageSwitch(
+        newHighlighter: SyntaxHighlighter,
+        lineCount: Int,
+    ) {
+        gen++
+        invalidateDocument()
+        highlighter = newHighlighter
+        annotatedCache.clear()
+        lexicalError = null
+        lruTokens.clear()
+        heuristicLines.clear()
+        sortedLineTokens.clear()
+        lineStates.clear()
+        stateReadyUpTo = 0
+        // 只恢复脊长度（复用 emptyList() 单例与 null），保持 size 语义与缓存查询安全；
+        // 真正的 token 内容由后台按视口增量填充，不做逐行 tokenize。
+        if (lineCount > 0) syncToList(lineCount)
+        bumpDisplay()
+    }
+
     fun updateLine(
         index: Int,
         lines: List<String>,

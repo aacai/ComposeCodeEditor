@@ -631,6 +631,7 @@ fun NativeCodeEditor(
     // pointerInput 块生命周期内读取最新选区，避免闭包陈旧导致「有菜单却拖不动」
     val latestSelection by rememberUpdatedState(state.selection)
     val latestOnCursorChange by rememberUpdatedState(onCursorChange)
+    val latestOnSelectionStarted by rememberUpdatedState(onSelectionStarted)
     val latestOnSelectionUpdated by rememberUpdatedState(onSelectionUpdated)
     val latestOnSelectionCleared by rememberUpdatedState(onSelectionCleared)
     val latestOnSelectWord by rememberUpdatedState(onSelectWord)
@@ -1303,6 +1304,10 @@ fun NativeCodeEditor(
                                             // 起选所在行：横滑时在该行上下留一点容差，避免轻微抖 Y 就扩到邻行
                                             var selectionHomeLine = -1
                                             var lastSelectUpdate = 0L
+                                            // Desktop：按下点映射出的行列，用于「拖动即选」起锚
+                                            var desktopStartLine = -1
+                                            var desktopStartCol = 0
+                                            val dragSelectOnDesktop = isDesktopPlatform()
                                             while (true) {
                                                 val event =
                                                     awaitPointerEvent()
@@ -1345,6 +1350,9 @@ fun NativeCodeEditor(
                                                     movedDuringPress =
                                                         false
                                                     selectionHomeLine = -1
+                                                    desktopStartLine = -1
+                                                    desktopStartCol = 0
+                                                    lastSelectUpdate = 0L
                                                     continue
                                                 }
                                                 // 多指意图为捏合缩放：取消任何进行中的选择/长按计时与拖拽选区，
@@ -1354,6 +1362,8 @@ fun NativeCodeEditor(
                                                     selectionStarted = false
                                                     isSelecting = false
                                                     selectionHomeLine = -1
+                                                    desktopStartLine = -1
+                                                    desktopStartCol = 0
                                                     continue
                                                 }
                                                 val pos =
@@ -1368,6 +1378,55 @@ fun NativeCodeEditor(
                                                         false
                                                     selectionStarted =
                                                         false
+                                                    // Desktop：记录按下点的行列作为拖选锚点
+                                                    if (dragSelectOnDesktop) {
+                                                        val contentPos =
+                                                            Offset(pos.x + latestHScroll, pos.y)
+                                                        val (sl, sc) =
+                                                            mapToLineCol(
+                                                                contentPos,
+                                                                latestLines,
+                                                                latestFoldViewport,
+                                                                lineLayouts,
+                                                                contentListState,
+                                                                lineHeightPx,
+                                                                latestHScroll,
+                                                                viewportWidthPx,
+                                                                sliceCharWidthPx,
+                                                                latestIsWordWrapState,
+                                                                cursor.column,
+                                                                wrapRowsLayout,
+                                                                if (state.isWordWrap) rowLayouts else null,
+                                                            )
+                                                        desktopStartLine = sl
+                                                        desktopStartCol =
+                                                            mapColOnLine(
+                                                                contentPos.x,
+                                                                sl,
+                                                                latestLines,
+                                                                if (state.isWordWrap) rowLayouts else lineLayouts,
+                                                                lineHeightPx,
+                                                                latestHScroll,
+                                                                viewportWidthPx,
+                                                                sliceCharWidthPx,
+                                                                latestIsWordWrapState,
+                                                                cursor.column,
+                                                                rowInLine =
+                                                                    if (state.isWordWrap) {
+                                                                        ((
+                                                                            contentListState.firstVisibleItemIndex +
+                                                                                ((contentPos.y +
+                                                                                    contentListState.firstVisibleItemScrollOffset) /
+                                                                                    lineHeightPx).toInt()
+                                                                            ).coerceAtLeast(0) -
+                                                                            wrapRowsLayout.firstRowOf(sl).coerceAtLeast(0)
+                                                                        ).coerceAtLeast(0)
+                                                                    } else {
+                                                                        0
+                                                                    },
+                                                                visCols = visCols,
+                                                            )
+                                                    }
                                                     val scrollIndex0 =
                                                         contentListState.firstVisibleItemIndex
                                                     val scrollOffset0 =
@@ -1488,13 +1547,37 @@ fun NativeCodeEditor(
                                                     if (dist > 28f) {
                                                         movedDuringPress =
                                                             true
+                                                        // Desktop：鼠标/触控板拖动即进入选中态（无需先长按），
+                                                        // 用按下点作锚点，后续 Move 走与长按后相同的扩选路径。
+                                                        if (dragSelectOnDesktop &&
+                                                            !isSelecting &&
+                                                            !selectionStarted &&
+                                                            !latestIsReadOnly &&
+                                                            desktopStartLine >= 0
+                                                        ) {
+                                                            pasteMenuCaret = null
+                                                            latestOnSelectionStarted(
+                                                                desktopStartLine,
+                                                                desktopStartCol,
+                                                            )
+                                                            isSelecting = true
+                                                            selectionStarted = true
+                                                            selectionHomeLine = desktopStartLine
+                                                            dragPreviewSelection =
+                                                                SelectionRange(
+                                                                    desktopStartLine,
+                                                                    desktopStartCol,
+                                                                    desktopStartLine,
+                                                                    desktopStartCol,
+                                                                )
+                                                        }
                                                     }
                                                     // 选区存在时，正文普通拖拽不再触发扩选：交给 LazyColumn 自由滚动看代码，
                                                     // 多选仅保留「拖拽选区手柄」与「长按起选后拖拽」两种方式。
                                                     if (isSelecting) {
                                                         val now = pressedChanges.first().uptimeMillis
-                                                        if (now - lastSelectUpdate >= 16L) {
-                                                            lastSelectUpdate = now
+                                                        if (lastSelectUpdate == 0L || now - lastSelectUpdate >= 16L) {
+                                                            lastSelectUpdate = now.coerceAtLeast(1L)
                                                             val contentPos =
                                                                 Offset(
                                                                     pos.x + latestHScroll,

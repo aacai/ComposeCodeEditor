@@ -1279,6 +1279,35 @@ class NativeEditorCoreTest {
         assertEquals(EditorLanguage.Java, EditorLanguage.fromExtension(".java"))
     }
 
+    @Test
+    fun testFromFileName_dotfilesUseShell() {
+        val shellDotfiles = listOf(
+            ".zsh", ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zsh_history",
+            ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_history",
+            ".profile", ".kshrc", ".cshrc", ".tcshrc", ".inputrc", ".xinitrc", ".xsession",
+        )
+        shellDotfiles.forEach { name ->
+            assertEquals(EditorLanguage.Shell, EditorLanguage.fromFileName(name), "file=$name")
+        }
+        // 带路径也应正确取文件名部分
+        assertEquals(EditorLanguage.Shell, EditorLanguage.fromFileName("/home/user/.zshrc"))
+        assertEquals(EditorLanguage.Shell, EditorLanguage.fromFileName("C:\\Users\\me\\.bash_history"))
+        // 大小写不敏感
+        assertEquals(EditorLanguage.Shell, EditorLanguage.fromFileName(".BASHRC"))
+    }
+
+    @Test
+    fun testFromFileName_iniAndFallback() {
+        assertEquals(EditorLanguage.Ini, EditorLanguage.fromFileName(".gitconfig"))
+        assertEquals(EditorLanguage.Ini, EditorLanguage.fromFileName(".editorconfig"))
+        // 普通扩展名仍走原逻辑
+        assertEquals(EditorLanguage.Kotlin, EditorLanguage.fromFileName("Main.kt"))
+        assertEquals(EditorLanguage.Python, EditorLanguage.fromFileName("app.py"))
+        // 无映射的点文件回退 PlainText
+        assertEquals(EditorLanguage.PlainText, EditorLanguage.fromFileName(".gitignore"))
+        assertEquals(EditorLanguage.PlainText, EditorLanguage.fromFileName(""))
+    }
+
     // ==================== EditorThemeTest ====================
 
     /** EditorTheme 测试。 验证主题配置的正确性。 */

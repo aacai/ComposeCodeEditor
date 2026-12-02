@@ -41,6 +41,32 @@ enum class EditorLanguage(
                 lang.extensions.contains(normalized)
             } ?: PlainText
         }
+
+        /**
+         * 由完整文件名（含点开头文件）推断语言。
+         * 先匹配完整文件名，再回退到扩展名。
+         *
+         * 点开头文件（dotfile）的「后缀」其实是名字的一部分，例如：
+         * - `.zshrc` / `.bashrc` / `.bash_history` / `.profile` / `.zprofile` → Shell
+         * - `.gitconfig` / `.editorconfig` → INI
+         * - `.gitignore` 等无对应语法的仍回退到后缀匹配（通常得到 PlainText）
+         */
+        fun fromFileName(fileName: String): EditorLanguage {
+            if (fileName.isBlank()) return PlainText
+            val lower = fileName.lowercase()
+            val base = lower.substringAfterLast('/').substringAfterLast('\\')
+            val knownName =
+                when (base) {
+                    ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_history",
+                    ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zsh_history",
+                    ".profile", ".kshrc", ".cshrc", ".tcshrc", ".inputrc", ".xinitrc",
+                    ".xsession", -> Shell
+                    ".gitconfig", ".editorconfig" -> Ini
+                    else -> null
+                }
+            if (knownName != null) return knownName
+            return fromExtension(base.substringAfterLast('.', ""))
+        }
     }
 }
 

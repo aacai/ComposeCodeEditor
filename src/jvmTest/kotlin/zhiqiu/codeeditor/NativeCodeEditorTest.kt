@@ -257,6 +257,45 @@ class NativeCodeEditorTest {
     }
 
     @Test
+    fun desktop_dragWithoutLongPress_startsAndExtendsSelection() = runComposeUiTest {
+        val state = mutableStateOf(buildState(isReadOnly = false))
+        val cursor = EditorCursorState()
+        val cache = buildHighlightCache(state.value)
+        var startedCount = 0
+        setContent {
+            NativeCodeEditor(
+                    state = state.value,
+                    cursor = cursor,
+                    onLineContentChange = { _, _ -> },
+                    onCursorChange = { line, col ->
+                        cursor.line = line
+                        cursor.column = col
+                        state.value = state.value.copy(cursorLine = line, cursorColumn = col)
+                    },
+                    onSelectionStarted = { _, _ -> startedCount++ },
+                    onSelectionUpdated = { _, _ -> },
+                    onSelectWord = { _, _ -> },
+                    onSelectionCleared = {},
+                    onFontSizeChanged = {},
+                    highlightCache = cache,
+                    theme = EditorTheme.dark(),
+            )
+        }
+        awaitIdle()
+        // 桌面：在内容区按下后直接向下拖动（不等待长按），应进入选中态并扩选到下方行
+        onNodeWithTag("editor-content").performTouchInput {
+            down(percentOffset(0.1f, 0.05f))
+            moveTo(percentOffset(0.1f, 0.85f))
+            up()
+        }
+        awaitIdle()
+        assertTrue(
+            startedCount > 0,
+            "桌面按下后拖动应进入选中态（无需先长按），onSelectionStarted 应触发",
+        )
+    }
+
+    @Test
     fun tappingHandle_doesNotMoveCaretOrClearSelection() = runComposeUiTest {
         val state = mutableStateOf(buildState(isReadOnly = false))
         val cursor = EditorCursorState()
