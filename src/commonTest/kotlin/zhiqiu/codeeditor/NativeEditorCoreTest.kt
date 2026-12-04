@@ -1554,6 +1554,19 @@ class NativeEditorCoreTest {
     }
 
     @Test
+    fun testPlistXmlHighlighting() {
+        // plist 推断为 XML，且走专用 XmlSyntaxHighlighter（不经 Tree-sitter）
+        assertEquals(EditorLanguage.XML, EditorLanguage.fromFileName("Info.plist"))
+        val highlighter = zhiqiu.codeeditor.highlight.createSyntaxHighlighter(EditorLanguage.XML)
+        val line = "<key>CFBundleName</key>"
+        val (tokens, _) = highlighter.tokenize(line, null)
+        assertTrue(
+            tokens.any { it.type == TokenType.Keyword && line.substring(it.start, it.end) == "key" },
+            "标签名 key 应高亮为 Keyword",
+        )
+    }
+
+    @Test
     fun testCKeywords() {
         val highlighter = RegexSyntaxHighlighter(HighlightRules.forLanguage(EditorLanguage.C))
         val line = "int main() { return 0; }"
