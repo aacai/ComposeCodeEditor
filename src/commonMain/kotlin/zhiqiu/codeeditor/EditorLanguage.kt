@@ -15,7 +15,7 @@ enum class EditorLanguage(
     JavaScript(listOf("js", "mjs", "cjs")),
     TypeScript(listOf("ts", "tsx")),
     JSON(listOf("json")),
-    XML(listOf("xml")),
+    XML(listOf("xml", "plist")),
     HTML(listOf("html", "htm")),
     CSS(listOf("css")),
     C(listOf("c", "h")),

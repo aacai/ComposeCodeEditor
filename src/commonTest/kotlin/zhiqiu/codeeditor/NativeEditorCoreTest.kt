@@ -1303,6 +1303,9 @@ class NativeEditorCoreTest {
         // 普通扩展名仍走原逻辑
         assertEquals(EditorLanguage.Kotlin, EditorLanguage.fromFileName("Main.kt"))
         assertEquals(EditorLanguage.Python, EditorLanguage.fromFileName("app.py"))
+        // .plist 用 XML 语法高亮
+        assertEquals(EditorLanguage.XML, EditorLanguage.fromFileName("Info.plist"))
+        assertEquals(EditorLanguage.XML, EditorLanguage.fromFileName("/app/Contents/Info.PLIST"))
         // 无映射的点文件回退 PlainText
         assertEquals(EditorLanguage.PlainText, EditorLanguage.fromFileName(".gitignore"))
         assertEquals(EditorLanguage.PlainText, EditorLanguage.fromFileName(""))
