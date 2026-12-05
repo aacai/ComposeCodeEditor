@@ -46,6 +46,13 @@ object KtreesitterBackend : TsBackend {
         return KtParser(parser)
     }
 
+    override fun supports(language: EditorLanguage): Boolean =
+        try {
+            grammarFor(language) != null
+        } catch (t: Throwable) {
+            false
+        }
+
     override fun columnToChar(
         line: String,
         rawColumn: Int,

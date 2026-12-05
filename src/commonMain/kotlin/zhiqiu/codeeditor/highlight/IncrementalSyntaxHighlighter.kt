@@ -31,8 +31,14 @@ object IncrementalHighlighterProvider : SyntaxHighlighterProvider {
         if (language == EditorLanguage.XML || language == EditorLanguage.HTML) {
             return RegexIncrementalHighlighter(createSyntaxHighlighter(language))
         }
-        // 其它语言桌面返回真 Tree-sitter 高亮器；Android 暂无（ktreesitter 含 record 导致 APK
-        // 构建失败）返回 null，这里回退逐行正则高亮，编辑器行为不变。
+        // YAML 走专用逐行高亮器：键/值/注释/文档标记/锚点都有明确 token 映射，
+        // 比 Tree-sitter 的通用节点名映射更稳定；也避免 Android 无 grammar 时
+        // 被包装成文档级高亮器后 parseDocument 恒失败、视口完全没有 token。
+        if (language == EditorLanguage.Yaml) {
+            return RegexIncrementalHighlighter(createSyntaxHighlighter(language))
+        }
+        // 其它语言桌面返回真 Tree-sitter 高亮器；平台无对应 grammar 时返回 null，
+        // 这里回退逐行正则高亮，编辑器行为不变。
         val ts = createTreeSitterHighlighter(language)
         if (ts != null) return ts
         return RegexIncrementalHighlighter(createSyntaxHighlighter(language))

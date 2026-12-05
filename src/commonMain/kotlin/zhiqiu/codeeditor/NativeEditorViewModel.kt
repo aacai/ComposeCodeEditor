@@ -2523,7 +2523,42 @@ class NativeEditorViewModel(
                         withContext(defaultDispatcher) {
                             runCatching { doc.parseDocument(snapshot, edit) }.getOrDefault(false)
                         }
-                    if (!ok || !isActive) return@launch
+                    if (!ok || !isActive) {
+                        // 文档解析失败（无 grammar / ABI 不兼容 / 解析抛错）时不能让视口空着：
+                        // TreeSitterSyntaxHighlighter 自带逐行 fallback，这里补一次可见区预热。
+                        if (!ok && isActive && _state.value.performanceMode.enableSyntaxHighlight) {
+                            val fallbackGen = highlightCache.generation
+                            val (visStart, visEnd) = highlightCache.getVisibleRange()
+                            if (visEnd > visStart) {
+                                val prev = highlightCache.prevStateFor(visStart)
+                                val slice =
+                                    withContext(defaultDispatcher) {
+                                        BackgroundLexWorker.warmSlice(
+                                            highlighter = highlighter,
+                                            lines = snapshot,
+                                            fromIndex = visStart,
+                                            toExclusive = visEnd,
+                                            prevState = prev,
+                                            deadline =
+                                                BackgroundLexWorker.markNowPlus(
+                                                    HighlightCache.BackgroundSliceBudget,
+                                                ),
+                                            retainTokens = true,
+                                        )
+                                    }
+                                if (highlightCache.generation == fallbackGen) {
+                                    highlightCache.invalidateLineTokens()
+                                    highlightCache.applyLexSlice(slice, fallbackGen)
+                                    highlightCache.revalidateVisibleExact(snapshot, fallbackGen)
+                                    _state.value =
+                                        _state.value.copy(
+                                            highlightVersion = _state.value.highlightVersion + 1,
+                                        )
+                                }
+                            }
+                        }
+                        return@launch
+                    }
                     if (_state.value.contentRevision != revision) return@launch
                     highlightCache.invalidateLineTokens()
                     val (visStart, visEnd) = highlightCache.getVisibleRange()

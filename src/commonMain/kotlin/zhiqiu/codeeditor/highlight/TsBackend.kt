@@ -77,6 +77,19 @@ interface TsParser {
 interface TsBackend {
     fun createParser(language: EditorLanguage): TsParser?
 
+    /**
+     * 是否具备该语言的 grammar。默认用创建 parser 探测，平台后端应覆盖为直接查表，
+     * 避免创建后立刻销毁 parser。返回 false 时调用方应回退逐行正则高亮，
+     * 而不是构造一个 parseDocument 永远失败的文档级高亮器。
+     */
+    fun supports(language: EditorLanguage): Boolean =
+        try {
+            createParser(language)?.close()
+            true
+        } catch (t: Throwable) {
+            false
+        }
+
     fun columnToChar(
         line: String,
         rawColumn: Int,
