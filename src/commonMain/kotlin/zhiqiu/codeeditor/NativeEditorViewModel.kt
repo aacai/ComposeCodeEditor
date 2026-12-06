@@ -185,7 +185,9 @@ class NativeEditorViewModel(
     fun setSourceContext(apkPath: String?, entryName: String?) {
         sourceApkPath = apkPath
         sourceEntryName = entryName
-        _state.value = _state.value.copy(
+        val current = _state.value
+        if (current.sourceApkPath == apkPath && current.sourceEntryName == entryName) return
+        _state.value = current.copy(
             sourceApkPath = apkPath,
             sourceEntryName = entryName,
         )
@@ -1646,7 +1648,16 @@ class NativeEditorViewModel(
         path: String,
         session: EditorSession?,
     ) {
-        _state.value = _state.value.copy(isLoading = true, error = null, showLargeFileWarning = null)
+        // handleLoadFile 已同步置位 loading，这里只在确有字段需要清理时再写一次，
+        // 避免正常打开路径上连续两次整状态写入触发屏幕级重组。
+        val beforeLoad = _state.value
+        if (!beforeLoad.isLoading || beforeLoad.error != null || beforeLoad.showLargeFileWarning != null) {
+            _state.value = beforeLoad.copy(
+                isLoading = true,
+                error = null,
+                showLargeFileWarning = null,
+            )
+        }
         try {
             val text: String
             val separator: LineSeparator
@@ -1712,6 +1723,9 @@ class NativeEditorViewModel(
     /**
      * 文档装载的统一收口：建高亮缓存、落状态、清撤销栈、渐进上色、重算折叠。
      * 磁盘加载 / 内存内容 / 未保存草稿三条入口都汇到这里，会话恢复因此只实现一次。
+     *
+     * 全文预填、视口 tokenize 与折叠扫描都在 defaultDispatcher 上完成；
+     * 主线程只接收 StateFlow 的不可变快照，不再承担 O(N) 装载工作。
      */
     private suspend fun installDocument(
         newContent: ILineBuffer,
@@ -1725,48 +1739,53 @@ class NativeEditorViewModel(
         readOnly: Boolean,
         fileSize: Long,
         session: EditorSession?,
-    ) {
-        val lineCount = newContent.lineCount
-        val performanceMode = LargeFileStrategy.getPerformanceMode(fileSize, lineCount)
-        highlighter = SyntaxHighlighterRegistry.resolve(language)
-        highlightCache = HighlightCache(highlighter, lineCount)
-        val lines = newContent.getLines()
-        highlightCache.prefill(lines)
-        val target = clampSessionToContent(session, newContent)
-        syncCursorNow(target.line, target.column)
-        _state.value =
-            NativeEditorState(
-                content = newContent,
-                language = language,
-                isLoading = false,
-                fileName = fileName,
-                filePath = filePath,
-                originalText = baselineText,
-                // 基线长度/摘要直接取装载后的内容：撤销一路回到载入态即可精确落回「未改动」，
-                // 大文件按块加载没捕获全文基线时，摘要就是结论（见 isModifiedAgainst）
-                baselineLength = newContent.getLength(),
-                baselineDigest = newContent.contentDigest(),
-                lineSeparator = separator,
-                originalLineSeparator = originalSeparator,
-                isModified = modified,
-                canUndo = false,
-                canRedo = false,
-                isReadOnly = readOnly,
-                performanceMode = performanceMode,
-                cursorLine = target.line,
-                cursorColumn = target.column,
-                selection = target.selection,
-                collapsedFolds = session?.collapsedFoldStarts ?: emptySet(),
-            )
-        undoManager.clear()
-        highlightViewportNow(
-            startLine = maxOf(0, target.line - 5),
-            endLineExclusive = minOf(lines.size, target.line + OPENING_VIEWPORT_LINES),
-            lines = lines,
-        )
-        startIncrementalHighlight(lines)
-        refreshFolds(lines)
-    }
+    ) =
+        withContext(defaultDispatcher) {
+            val lineCount = newContent.lineCount
+            val performanceMode = LargeFileStrategy.getPerformanceMode(fileSize, lineCount)
+            highlighter = SyntaxHighlighterRegistry.resolve(language)
+            highlightCache = HighlightCache(highlighter, lineCount)
+            val lines = newContent.getLines()
+            highlightCache.prefill(lines)
+            val target = clampSessionToContent(session, newContent)
+            syncCursorNow(target.line, target.column)
+            _state.value =
+                NativeEditorState(
+                    content = newContent,
+                    language = language,
+                    isLoading = false,
+                    fileName = fileName,
+                    filePath = filePath,
+                    originalText = baselineText,
+                    // 基线长度/摘要直接取装载后的内容：撤销一路回到载入态即可精确落回「未改动」，
+                    // 大文件按块加载没捕获全文基线时，摘要就是结论（见 isModifiedAgainst）
+                    baselineLength = newContent.getLength(),
+                    baselineDigest = newContent.contentDigest(),
+                    lineSeparator = separator,
+                    originalLineSeparator = originalSeparator,
+                    isModified = modified,
+                    canUndo = false,
+                    canRedo = false,
+                    isReadOnly = readOnly,
+                    performanceMode = performanceMode,
+                    cursorLine = target.line,
+                    cursorColumn = target.column,
+                    selection = target.selection,
+                    collapsedFolds = session?.collapsedFoldStarts ?: emptySet(),
+                )
+            undoManager.clear()
+            // 状态已发布，缓存会被 UI 的视口 tokenize 读取；这里切回主线程串行写入，
+            // 避免与 LaunchedEffect 中的 paintViewport 并发改 HighlightCache。
+            withContext(Dispatchers.Main) {
+                highlightViewportNow(
+                    startLine = maxOf(0, target.line - 5),
+                    endLineExclusive = minOf(lines.size, target.line + OPENING_VIEWPORT_LINES),
+                    lines = lines,
+                )
+            }
+            startIncrementalHighlight(lines)
+            refreshFolds(lines)
+        }
 
     fun highlightViewportNow(
         startLine: Int,
@@ -1889,26 +1908,35 @@ class NativeEditorViewModel(
     private fun scheduleFoldRefresh() {
         if (!_state.value.performanceMode.enableCodeFolding) return
         foldJob?.cancel()
-        foldJob = viewModelScope.launch {
-            delay(250)
-            refreshFolds(_state.value.content.getLines())
-        }
+        // 去抖等待与全文折叠扫描都放后台，回主线程只做一次状态写入。
+        foldJob =
+            viewModelScope.launch(defaultDispatcher) {
+                delay(250)
+                refreshFolds(_state.value.content.getLines())
+            }
     }
 
-    private fun refreshFolds(lines: List<String>) {
+    private suspend fun refreshFolds(lines: List<String>) {
         val state = _state.value
         if (!state.performanceMode.enableCodeFolding) {
             if (state.foldRegions.isNotEmpty() || state.collapsedFolds.isNotEmpty()) {
-                _state.value = state.copy(foldRegions = emptyList(), collapsedFolds = emptySet())
+                withContext(Dispatchers.Main) {
+                    _state.value = _state.value.copy(foldRegions = emptyList(), collapsedFolds = emptySet())
+                }
             }
             return
         }
-        val regions = CodeFolding.detect(lines, state.language)
+        val regions = withContext(defaultDispatcher) { CodeFolding.detect(lines, state.language) }
         val validStarts = regions.mapTo(mutableSetOf()) { it.startLine }
         val collapsed = state.collapsedFolds.filterTo(mutableSetOf()) { it in validStarts }
         // 内容未变时不要 copy 新 List，避免编辑器无意义重组 / 打断输入
         if (regions == state.foldRegions && collapsed == state.collapsedFolds) return
-        _state.value = state.copy(foldRegions = regions, collapsedFolds = collapsed)
+        withContext(Dispatchers.Main) {
+            val latest = _state.value
+            // 后台扫描期间文档或语言已切换时丢弃旧结果，避免折叠区间错位。
+            if (latest.content !== state.content || latest.language != state.language) return@withContext
+            _state.value = latest.copy(foldRegions = regions, collapsedFolds = collapsed)
+        }
     }
 
     private fun handleFontSizeChanged(size: Int) {
@@ -2632,12 +2660,10 @@ class NativeEditorViewModel(
                             viewportCaughtUp = true
                             highlightCache.revalidateVisibleExact(snapshot, expectedGen)
                         }
-                        if (mode.eagerFullHighlight) {
-                            _state.value =
-                                _state.value.copy(
-                                    highlightVersion = _state.value.highlightVersion + 1,
-                                )
-                        }
+                        // 逐片写整状态会让 collectAsState 的屏幕级组合整体失效。
+                        // applyLexSlice 在 retainTokens 时已 bumpDisplay()，行渲染的
+                        // highlightVersion + displayEpoch 组合键足以触发细粒度重组，
+                        // 这里不再重复写 NativeEditorState。
                         yield()
                     }
                     if (highlightCache.getStateReadyUpTo() >= total) {

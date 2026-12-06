@@ -100,14 +100,17 @@ class LineBuffer(
 
     override fun replaceAll(text: String) {
         lines.clear()
+        stats.clear()
         if (text.isEmpty()) {
             lines.insertLine(0, "")
+            stats.onLineInserted("", 0)
         } else {
+            // 切行时顺带增量累计长度/摘要：原先 stats.reset(text) 会对整篇再做一次逐字符扫描。
             text.split("\n").forEachIndexed { index, line ->
+                stats.onLineInserted(line, index)
                 lines.insertLine(index, line)
             }
         }
-        stats.reset(text)
         clearCache()
     }
 

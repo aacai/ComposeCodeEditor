@@ -64,6 +64,10 @@ object LargeFileStrategy {
     const val MEDIUM_LINE_THRESHOLD: Int = 50_000
     const val LARGE_LINE_THRESHOLD: Int = 100_000
 
+    /** FULL 模式上限：超过任一维度就降级，避免约 90KB 文本吃满逐行/全文功能。 */
+    const val FULL_MODE_MAX_BYTES: Long = 64 * KB
+    const val FULL_MODE_MAX_LINES: Int = 1_500
+
     const val WARNING_SIZE_THRESHOLD: Long = 5 * 1024L * 1024L
     const val WARNING_LINE_THRESHOLD: Int = 20_000
 
@@ -96,7 +100,8 @@ object LargeFileStrategy {
         lineCount: Int = 0,
     ): PerformanceMode =
         when {
-            fileSize < SMALL_FILE_THRESHOLD && lineCount < SMALL_LINE_THRESHOLD -> PerformanceMode.FULL
+            fileSize < SMALL_FILE_THRESHOLD && lineCount < SMALL_LINE_THRESHOLD &&
+                fileSize <= FULL_MODE_MAX_BYTES && lineCount <= FULL_MODE_MAX_LINES -> PerformanceMode.FULL
             fileSize < MEDIUM_FILE_THRESHOLD && lineCount < MEDIUM_LINE_THRESHOLD -> PerformanceMode.PERFORMANCE
             else -> PerformanceMode.MINIMAL
         }

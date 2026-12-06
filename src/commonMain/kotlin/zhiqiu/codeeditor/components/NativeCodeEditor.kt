@@ -270,6 +270,9 @@ private val SELECTION_HANDLE_COLOR = Color(0xFF2196F3)
 
 private const val MAX_LINES_FOR_MEASURE_WIDTH = 20_000
 
+/** 打开大文件时首帧宽度估算的取样行数，避免同步遍历全篇。 */
+private const val FIRST_FRAME_WIDTH_SAMPLE_LINES = 512
+
 private const val CONTENT_END_PADDING_CHARS = 4
 
 private const val MAX_RENDER_CHARS = 12_000
@@ -557,6 +560,13 @@ fun NativeCodeEditor(
     // 可见行实测字宽：首帧用 cellCharWidthDp，layout 后改用真实平均宽，滚动切片才跟得上 ASCII。
     val observedCellWidthPx = remember(state.fontSize) { mutableFloatStateOf(0f) }
     val maxWidthTracker = remember(state.content, state.fontSize) { MaxLineWidthTracker() }
+    // 首帧只取样前若干行；滚动到更宽的行后由 observedMaxLineWidthDp 继续校正。
+    val widthSampleLines =
+        if (lines.size <= FIRST_FRAME_WIDTH_SAMPLE_LINES) {
+            lines
+        } else {
+            lines.subList(0, FIRST_FRAME_WIDTH_SAMPLE_LINES)
+        }
     val maxLineWidths by
         remember(
             lines,
@@ -578,13 +588,13 @@ fun NativeCodeEditor(
                 }
             val wideCharWidthPx = with(density) { wideCharWidthDp.toPx() }
             val estimated =
-                maxWidthTracker.estimate(lines, cellWidthPx, wideCharWidthPx)
+                maxWidthTracker.estimate(widthSampleLines, cellWidthPx, wideCharWidthPx)
             val estimatePx = estimated.widthPx
             val maxLen = estimated.maxLen
             val trueMaxPx: Float =
                 if (measureMaxWidth && estimatePx < MAX_CONSTRAINT_WIDTH_PX && lines.size <= 200) {
                     // 精确 measure 仅小文件；大文件用增量估算即可
-                    (lines.maxOfOrNull { line ->
+                    (widthSampleLines.maxOfOrNull { line ->
                         textMeasurer
                             .measure(
                                 text = AnnotatedString(line),
@@ -646,24 +656,19 @@ fun NativeCodeEditor(
 
     // 括号对竖条 + 配对括号高亮（MINIMAL 模式关闭以保性能）
     val guidesEnabled = state.performanceMode != PerformanceMode.MINIMAL
-    // 首帧同步算一次保证首屏；其后仅在内容变化去抖(120ms)后台重算，
-    // 避免每次按键同步 O(N) 全文件扫描 + tokenize 拖累输入主帧。
+    // 首帧先空着让文字尽快上屏；全文扫描延到组合完成后执行。
+    // HighlightCache 是可变结构且与主线程增量高亮共享，扫描仍留在主线程以免并发读竞争。
+    // 其后仅在内容变化去抖(120ms)后重算，避免每次按键同步 O(N) 扫描拖累输入主帧。
     val bracketGuidesState =
-        remember(guidesEnabled) {
-            mutableStateOf(
-                if (!guidesEnabled) {
-                    emptyList()
-                } else {
-                    BracketPairGuides.compute(lines) { highlightCache.getTokens(it) }
-                },
-            )
-        }
+        remember(guidesEnabled) { mutableStateOf<List<BracketPairGuide>>(emptyList()) }
     val bracketGuides = bracketGuidesState.value
     LaunchedEffect(guidesEnabled) {
         if (!guidesEnabled) {
             bracketGuidesState.value = emptyList()
             return@LaunchedEffect
         }
+        bracketGuidesState.value =
+            BracketPairGuides.compute(latestLines) { highlightCache.getTokens(it) }
         snapshotFlow { state.content }
             .debounce(120)
             .collectLatest {

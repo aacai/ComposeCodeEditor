@@ -50,6 +50,12 @@ internal class RunningContentStats {
         digest = ContentDigest.of(text)
     }
 
+    /** 清空统计，供逐行增量重建使用（避免先算一遍再用 reset 全篇重扫）。 */
+    fun clear() {
+        length = 0
+        digest = 0L
+    }
+
     /** 按行列表重建（分块缓冲首次惰性统计用，避免为算统计再拼一遍全文）。 */
     fun resetFromLines(lines: List<String>) {
         var len = 0
