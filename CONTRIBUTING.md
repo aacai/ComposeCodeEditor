@@ -26,7 +26,6 @@
 - 公开 API（`public`）需配套 KDoc；仅内部使用的声明标记 `internal`。
   注意 `internal` 在 KMP 下不能跨 source set 被普通代码引用，但 `expect`/`actual` 成对声明可以。
 - 用户可见文案使用资源字符串（`src/commonMain/composeResources`），避免硬编码（i18n）。
-- 不得引入宿主 App 的包（`zhiqiu.app.fileobservers.*`）；宿主能力一律经 `EditorFileBridge` 注入。
 - 调试用的 `println` / `printStackTrace` 不应提交。
 
 ## 提交流程
