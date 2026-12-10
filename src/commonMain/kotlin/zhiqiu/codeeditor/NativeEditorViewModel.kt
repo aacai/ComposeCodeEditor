@@ -187,6 +187,7 @@ class NativeEditorViewModel(
         sourceEntryName = entryName
         val current = _state.value
         if (current.sourceApkPath == apkPath && current.sourceEntryName == entryName) return
+        stagedArchiveContent = null
         _state.value = current.copy(
             sourceApkPath = apkPath,
             sourceEntryName = entryName,
@@ -1756,6 +1757,8 @@ class NativeEditorViewModel(
                     isLoading = false,
                     fileName = fileName,
                     filePath = filePath,
+                    sourceApkPath = sourceApkPath,
+                    sourceEntryName = sourceEntryName,
                     originalText = baselineText,
                     // 基线长度/摘要直接取装载后的内容：撤销一路回到载入态即可精确落回「未改动」，
                     // 大文件按块加载没捕获全文基线时，摘要就是结论（见 isModifiedAgainst）
@@ -2222,11 +2225,11 @@ class NativeEditorViewModel(
     fun textForSave(): String =
         LineSeparator.render(_state.value.content.getText(), _state.value.lineSeparator)
 
-    /**
-     * 保存：将当前内容写回 [NativeEditorState.filePath]。
-     * 本地写入成功即视为保存成功；FTP 回传失败不影响本地结果。
-     * @return true 表示本地已写入成功
-     */
+    private var stagedArchiveContent: String? = null
+
+    fun pendingArchiveContent(): String? = stagedArchiveContent
+
+    /** Saves to the original APK entry when present, or to the local document otherwise. */
     suspend fun save(): Boolean {
         val state = _state.value
         val path = state.filePath
@@ -2234,24 +2237,37 @@ class NativeEditorViewModel(
             _uiEvents.tryEmit("无法保存：没有本地路径")
             return false
         }
-        val content = textForSave()
+        val text = state.content.getText()
+        val length = state.content.getLength()
+        val digest = state.content.contentDigest()
+        val content = LineSeparator.render(text, state.lineSeparator)
+        val apk = state.sourceApkPath?.takeIf { it.isNotBlank() }
+        val entry = state.sourceEntryName?.takeIf { it.isNotBlank() }
+        val recompile = apk != null && entry != null
         return try {
             withContext(ioDispatcher) {
-                // 与 TextEditor 一致：直接覆写本地文件
-                java.io.File(path).writeText(content, Charsets.UTF_8)
+                if (apk != null && entry != null) {
+                    fileBridge.validateRecompile(apk, entry, fileBridge.prepareForRecompile(content)).getOrThrow()
+                } else {
+                    java.io.File(path).writeText(content, Charsets.UTF_8)
+                }
             }
-            _state.value =
-                _state.value.copy(
-                    isModified = false,
-                    // 基线存 LF 归一文本，与行缓冲同口径，isModified 才可比
-                    originalText = LineSeparator.normalize(state.content.getText()),
-                    baselineLength = state.content.getLength(),
-                    baselineDigest = state.content.contentDigest(),
+            val current = _state.value
+            if (current.filePath == path && current.sourceApkPath == state.sourceApkPath &&
+                current.sourceEntryName == state.sourceEntryName
+            ) {
+                if (recompile) stagedArchiveContent = fileBridge.prepareForRecompile(content)
+                _state.value = current.copy(
+                    isModified = current.content.getLength() != length ||
+                        current.content.contentDigest() != digest || current.lineSeparator != state.lineSeparator,
+                    originalText = LineSeparator.normalize(text),
+                    baselineLength = length,
+                    baselineDigest = digest,
                     originalLineSeparator = state.lineSeparator,
                 )
-            _uiEvents.tryEmit("已保存")
-            // 远端回传失败不回滚本地保存
-            runCatching { fileBridge.onLocalSaved(path) }
+            }
+            _uiEvents.tryEmit(if (recompile) "校验通过，退出时确认写回 APK" else "已保存")
+            if (!recompile) runCatching { fileBridge.onLocalSaved(path) }
             true
         } catch (e: Exception) {
             _uiEvents.tryEmit("保存失败: ${e.message}")
@@ -2281,8 +2297,11 @@ class NativeEditorViewModel(
             withContext(ioDispatcher) {
                 java.io.File(path).writeText(content, Charsets.UTF_8)
             }
+            setSourceContext(null, null)
             _state.value =
                 state.copy(
+                    sourceApkPath = null,
+                    sourceEntryName = null,
                     isModified = false,
                     originalText = LineSeparator.normalize(state.content.getText()),
                     baselineLength = state.content.getLength(),
@@ -2310,13 +2329,7 @@ class NativeEditorViewModel(
             _uiEvents.tryEmit("当前文件不是来自 APK 内的 XML，无法回编译")
             return
         }
-        val content = fileBridge.prepareForRecompile(_state.value.content.getText())
-        viewModelScope.launch {
-            _uiEvents.tryEmit("正在回编译并写回 APK...")
-            fileBridge.recompile(apkPath, entryName, content)
-                .onSuccess { _uiEvents.tryEmit(fileBridge.recompileSuccessMessage) }
-                .onFailure { _uiEvents.tryEmit("回编译失败：${it.message}") }
-        }
+        handleSave()
     }
 
     private fun handleDeleteSelection() {

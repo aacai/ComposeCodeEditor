@@ -10,7 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import zhiqiu.applewidgets.kmp.oink.theme.OinkTheme
 
-/** 桌面端：原生横向滚动条，风格与竖向 [ScrollbarView] 的 jvm actual 完全一致。 */
+/** 降低横向滚动条的静止对比度，让它与状态栏保持清楚的视觉层级。 */
 @Composable
 internal actual fun HorizontalScrollbar(
     scrollState: ScrollState,
@@ -25,7 +25,7 @@ internal actual fun HorizontalScrollbar(
                 thickness = 9.dp,
                 shape = RoundedCornerShape(4.5.dp),
                 hoverDurationMillis = 120,
-                unhoverColor = OinkTheme.colors.scrollbar,
+                unhoverColor = OinkTheme.colors.scrollbar.copy(alpha = 0.48f),
                 hoverColor = OinkTheme.colors.scrollbarHover,
             ),
     )

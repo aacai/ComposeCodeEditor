@@ -13,6 +13,10 @@ interface EditorFileBridge {
     /** 回编译前对文本内容做的预处理（如去掉资源 ID 注释）。 */
     fun prepareForRecompile(content: String): String = content
 
+    /** Validates the archive entry without modifying it. */
+    fun validateRecompile(apkPath: String, entryName: String, content: String): Result<Unit> =
+        Result.failure(IllegalStateException("当前宿主未提供回编译校验"))
+
     /** 把 [content] 回编译并写回来源 APK 的 [entryName] 条目。 */
     fun recompile(apkPath: String, entryName: String, content: String): Result<Unit>
 

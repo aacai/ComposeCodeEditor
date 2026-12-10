@@ -63,6 +63,9 @@ data class HighlightRules(
                 "\\b(0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][0-1_]+|\\d[0-9_]*(\\.\\d[0-9_]*)?([eE][+-]?\\d+)?[fiu](8|16|32|64|128|size)?)\\b",
             )
 
+        private val kotlinNumber =
+            Regex("""\b(?:0[xX][\da-fA-F_]+|0[bB][01_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?)(?:[fF]|[uU][lL]?|[lL])?\b""")
+
         private fun kotlinRules() =
             HighlightRules(
                 keywords =
@@ -109,7 +112,10 @@ data class HighlightRules(
                         "init",
                         "constructor",
                         "by",
-                        "lazy",
+                        "const",
+                        "lateinit",
+                        "actual",
+                        "expect",
                         "where",
                         "try",
                         "catch",
@@ -162,11 +168,11 @@ data class HighlightRules(
                 lineComment = "//",
                 blockCommentStart = "/*",
                 blockCommentEnd = "*/",
-                stringDelimiters = listOf("\"\"\"", "\""),
+                stringDelimiters = listOf("\"\"\"", "\"", "'"),
                 // Kotlin 块注释可嵌套，且 """ 原始字符串跨行
                 nestedBlockComments = true,
                 multiLineStringDelimiters = setOf("\"\"\""),
-                numberPattern = defaultNumber,
+                numberPattern = kotlinNumber,
             )
 
         private fun javaRules() =

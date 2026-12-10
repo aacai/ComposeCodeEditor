@@ -8,8 +8,7 @@ import zhiqiu.codeeditor.EditorLanguage
  * 真 Tree-sitter 高亮器：整篇解析成语法树，再按节点类型映射成行内 token。
  *
  * 与具体绑定（ktreesitter / AndroidIDE）解耦，只面向 [TsBackend] 抽象：
- * 节点 → token 的映射是跨 grammar 的通用启发式（节点类型名匹配），不为每种语言单独调参；
- * 宁可漏上色也不误上色——没映射上的节点留默认前景，与「不上色」观感一致。
+ * 语言共用节点类型映射。Kotlin 标识符额外根据调用、类型和参数在树中的位置分类。
  * 任何一步失败（无 grammar、ABI 不兼容、解析抛错）都静默回退逐行正则高亮
  * （见 [RegexIncrementalHighlighter]），编辑器行为不变。
  *
@@ -22,6 +21,7 @@ class TreeSitterSyntaxHighlighter(
     private val backend: TsBackend,
 ) : IncrementalSyntaxHighlighter,
     DocumentSyntaxHighlighter {
+    private val isKotlin = language == EditorLanguage.Kotlin
     private val fallback = RegexIncrementalHighlighter(createSyntaxHighlighter(language))
     private val parser: TsParser? = backend.createParser(language)
 
@@ -293,6 +293,7 @@ class TreeSitterSyntaxHighlighter(
             if (!isLeaf) return null
             val first = type.firstOrNull() ?: return null
             return when {
+                isKotlin && type == "@" && node.parent?.type == "annotation" -> TokenType.Annotation
                 first.isLetter() -> TokenType.Keyword
                 first in OPERATOR_CHARS -> TokenType.Operator
                 first in PUNCTUATION_CHARS -> TokenType.Punctuation
@@ -321,7 +322,8 @@ class TreeSitterSyntaxHighlighter(
             return TokenType.Number
         }
         if (t == "annotation" || t == "marker_annotation" || t == "decorator") {
-            return TokenType.Annotation
+            // Kotlin 的注解入参仍可包含字符串、类型和数字。
+            return if (isKotlin && !isLeaf && t == "annotation") null else TokenType.Annotation
         }
         if (!isLeaf) {
             // 带子节点的包装节点继续下钻，找里面能认的部分
@@ -332,11 +334,43 @@ class TreeSitterSyntaxHighlighter(
             return TokenType.Keyword
         }
         if (t == "type_identifier" || t == "primitive_type" || t == "type" || t == "class_name" || t == "bare_key") {
-            return TokenType.Type
+            return if (isKotlin && t == "type_identifier" && isKotlinAnnotationName(node)) {
+                TokenType.Annotation
+            } else {
+                TokenType.Type
+            }
         }
-        if (t in IDENTIFIER_TYPES) return identifierTokenType(node)
+        if (t in IDENTIFIER_TYPES) return if (isKotlin) kotlinIdentifierType(node) else identifierTokenType(node)
         if (node.isError) return TokenType.Error
         return null
+    }
+
+    private fun isKotlinAnnotationName(node: TsNode): Boolean {
+        val owner = node.parent?.parent ?: return false
+        return owner.type == "annotation" ||
+            (owner.type == "constructor_invocation" && owner.parent?.type == "annotation")
+    }
+
+    private fun kotlinIdentifierType(node: TsNode): TokenType? {
+        val parent = node.parent ?: return null
+        return when (parent.type) {
+            "function_declaration", "call_expression" -> TokenType.Function
+            "parameter", "class_parameter", "lambda_parameter" -> TokenType.Parameter
+            "variable_declaration" ->
+                if (parent.parent?.type == "lambda_parameters") TokenType.Parameter else null
+            "user_type", "type_parameter" ->
+                if (isKotlinAnnotationName(node)) TokenType.Annotation else TokenType.Type
+            "navigation_suffix" -> {
+                val navigation = parent.parent ?: return null
+                val suffixEnd = parent.endPoint
+                val navigationEnd = navigation.endPoint
+                if (navigation.type == "navigation_expression" &&
+                    navigation.parent?.type == "call_expression" &&
+                    suffixEnd.row == navigationEnd.row && suffixEnd.column == navigationEnd.column
+                ) TokenType.Function else null
+            }
+            else -> null
+        }
     }
 
     /** 标识符按父节点判函数名/调用点，其余留默认前景（VS Code 亦如此）。 */
@@ -374,6 +408,9 @@ class TreeSitterSyntaxHighlighter(
                 "none",
                 "undefined",
             )
+
+        private val KOTLIN_NUMBER_TYPES =
+            setOf("real_literal", "long_literal", "unsigned_literal", "hex_literal", "bin_literal")
 
         private val IDENTIFIER_TYPES =
             setOf(

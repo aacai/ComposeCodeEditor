@@ -12,6 +12,7 @@ enum class TokenType {
     Number,
     Type,
     Function,
+    Parameter,
     Operator,
     Punctuation,
     Plain,

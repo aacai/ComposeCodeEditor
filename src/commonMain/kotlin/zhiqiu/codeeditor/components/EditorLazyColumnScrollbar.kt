@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,6 +36,7 @@ internal fun LazyColumnScrollbar(
     modifier: Modifier = Modifier,
     autoHide: Boolean = false,
     autoHideDelayMs: Long = 1500L,
+    contentModifier: Modifier,
     content: @Composable () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -68,14 +70,18 @@ internal fun LazyColumnScrollbar(
         }
     }
 
-    val layoutInfo = listState.layoutInfo
-    val totalItems = layoutInfo.totalItemsCount
-    val visibleItems = layoutInfo.visibleItemsInfo.size
+    val showScrollbar by remember(listState) {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            val visibleItems = layout.visibleItemsInfo.size
+            visibleItems in 1 until layout.totalItemsCount
+        }
+    }
 
     Box(modifier = modifier) {
-        content()
+        Box(modifier = contentModifier) { content() }
 
-        if (totalItems > visibleItems && visibleItems > 0) {
+        if (showScrollbar) {
             ScrollbarView(
                 listState = listState,
                 modifier = Modifier

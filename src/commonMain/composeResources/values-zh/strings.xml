@@ -16,4 +16,7 @@
     <string name="editor_option_on">%1$s：开</string>
     <string name="editor_option_off">%1$s：关</string>
     <string name="translate_title">翻译</string>
+    <string name="editor_cursor_position">%1$d 行，%2$d 列</string>
+    <string name="editor_change_font">切换字体</string>
+    <string name="editor_change_line_separator">切换换行符</string>
 </resources>

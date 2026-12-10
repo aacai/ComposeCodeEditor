@@ -16,4 +16,7 @@
     <string name="editor_option_on">%1$s: ON</string>
     <string name="editor_option_off">%1$s: OFF</string>
     <string name="translate_title">Translate</string>
+    <string name="editor_cursor_position">Ln %1$d, Col %2$d</string>
+    <string name="editor_change_font">Change Font</string>
+    <string name="editor_change_line_separator">Change Line Ending</string>
 </resources>

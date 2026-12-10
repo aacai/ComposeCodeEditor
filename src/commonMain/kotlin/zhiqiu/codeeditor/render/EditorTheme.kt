@@ -34,6 +34,7 @@ data class EditorTheme(
     val bracketMatchBackground: Color,
     val bracketMatchBorder: Color,
     val error: Color = Color(0xFFD32F2F),
+    val parameter: Color = foreground,
 ) {
     companion object {
         val Light: EditorTheme =
@@ -42,7 +43,7 @@ data class EditorTheme(
                 foreground = Color(0xFF333333),
                 lineNumber = Color(0xFF999999),
                 lineNumberActive = Color(0xFF1565C0),
-                currentLineBackground = Color(0xFFFFF9C4),
+                currentLineBackground = Color(0xFFEFF2F7),
                 selectionBackground = Color(0xFFE3F2FD),
                 findBackground = Color(0xFFFFE082),
                 findCurrentBackground = Color(0xFFFFB300),
@@ -68,7 +69,7 @@ data class EditorTheme(
                 foreground = Color(0xFFD4D4D4),
                 lineNumber = Color(0xFF858585),
                 lineNumberActive = Color(0xFF4FC3F7),
-                currentLineBackground = Color(0xFF2A2D2E),
+                currentLineBackground = Color(0xFF262A30),
                 selectionBackground = Color(0xFF264F78),
                 findBackground = Color(0xFF6B5B00),
                 findCurrentBackground = Color(0xFFA6800C),
@@ -78,6 +79,7 @@ data class EditorTheme(
                 number = Color(0xFFB5CEA8),
                 type = Color(0xFF4EC9B0),
                 function = Color(0xFFDCDCAA),
+                parameter = Color(0xFF9CDCFE),
                 operator = Color(0xFFD4D4D4),
                 punctuation = Color(0xFFD4D4D4),
                 annotation = Color(0xFF9CDCFE),
@@ -105,6 +107,7 @@ internal fun tokenToColor(
         TokenType.Number -> theme.number
         TokenType.Type -> theme.type
         TokenType.Function -> theme.function
+        TokenType.Parameter -> theme.parameter
         TokenType.Operator -> theme.operator
         TokenType.Punctuation -> theme.punctuation
         TokenType.Annotation -> theme.annotation

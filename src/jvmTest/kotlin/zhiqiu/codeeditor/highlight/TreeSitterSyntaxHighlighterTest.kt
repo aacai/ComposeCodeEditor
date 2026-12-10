@@ -61,6 +61,52 @@ class TreeSitterSyntaxHighlighterTest {
         }
 
     @Test
+    fun kotlinDistinguishesParametersTypesAndChainedCalls() = runTest {
+        val highlighter = ts(EditorLanguage.Kotlin)
+        val source = listOf(
+            "@Deprecated(\"Use the other API\")",
+            "fun filterByKeyword(names: List<String>, keyword: String): List<String> {",
+            "    val k = keyword.lowercase()",
+            "    if (k.isEmpty()) return names",
+            "    return names.filter { it.lowercase().contains(k) }",
+            "}",
+        )
+        assertTrue(highlighter.parseDocument(source))
+
+        fun tokensOn(line: Int) = assertNotNull(highlighter.tokensForLine(line))
+            .map { source[line].substring(it.start, it.end) to it.type }
+
+        assertTrue(("Deprecated" to TokenType.Annotation) in tokensOn(0))
+        assertTrue(("\"Use the other API\"" to TokenType.String) in tokensOn(0))
+        val declaration = tokensOn(1)
+        assertTrue(("filterByKeyword" to TokenType.Function) in declaration)
+        assertTrue(("names" to TokenType.Parameter) in declaration)
+        assertTrue(("keyword" to TokenType.Parameter) in declaration)
+        assertTrue(("List" to TokenType.Type) in declaration)
+        assertTrue(("String" to TokenType.Type) in declaration)
+        assertTrue(("lowercase" to TokenType.Function) in tokensOn(2))
+        assertTrue(("isEmpty" to TokenType.Function) in tokensOn(3))
+        assertTrue(("return" to TokenType.Keyword) in tokensOn(3))
+        assertEquals(
+            listOf("filter", "lowercase", "contains"),
+            tokensOn(4).filter { it.second == TokenType.Function }.map { it.first },
+        )
+    }
+
+    @Test
+    fun kotlinFallbackHighlightsCharacterAndBasePrefixedLiterals() {
+        val highlighter = ts(EditorLanguage.Kotlin)
+        val source = "const val data = listOf('x', 0xFFu, 0b1010, 1.25e-3)"
+        val tokens = highlighter.tokenize(source, null).first.map { source.substring(it.start, it.end) to it.type }
+        assertTrue(("const" to TokenType.Keyword) in tokens)
+        assertTrue(("'x'" to TokenType.String) in tokens)
+        assertEquals(
+            listOf("0xFFu", "0b1010", "1.25e-3"),
+            tokens.filter { it.second == TokenType.Number }.map { it.first },
+        )
+    }
+
+    @Test
     fun blockCommentSpansLines() =
         runTest {
             val highlighter = ts(EditorLanguage.Kotlin)

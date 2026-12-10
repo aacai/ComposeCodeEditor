@@ -1,6 +1,7 @@
 package zhiqiu.codeeditor
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
@@ -262,6 +264,7 @@ class NativeCodeEditorTest {
         val cursor = EditorCursorState()
         val cache = buildHighlightCache(state.value)
         var startedCount = 0
+        var updatedCount = 0
         setContent {
             NativeCodeEditor(
                     state = state.value,
@@ -273,7 +276,7 @@ class NativeCodeEditorTest {
                         state.value = state.value.copy(cursorLine = line, cursorColumn = col)
                     },
                     onSelectionStarted = { _, _ -> startedCount++ },
-                    onSelectionUpdated = { _, _ -> },
+                    onSelectionUpdated = { _, _ -> updatedCount++ },
                     onSelectWord = { _, _ -> },
                     onSelectionCleared = {},
                     onFontSizeChanged = {},
@@ -282,17 +285,98 @@ class NativeCodeEditorTest {
             )
         }
         awaitIdle()
-        // 桌面：在内容区按下后直接向下拖动（不等待长按），应进入选中态并扩选到下方行
-        onNodeWithTag("editor-content").performTouchInput {
-            down(percentOffset(0.1f, 0.05f))
-            moveTo(percentOffset(0.1f, 0.85f))
-            up()
+        // 从透明输入层起手，仅几像素移动就应进入选区。
+        onNodeWithTag("editor-content").performMouseInput {
+            val start = Offset(20f, 10f)
+            moveTo(start)
+            press()
+            moveTo(start + Offset(7f, 0f))
         }
         awaitIdle()
-        assertTrue(
-            startedCount > 0,
-            "桌面按下后拖动应进入选中态（无需先长按），onSelectionStarted 应触发",
+        assertEquals(0, updatedCount, "拖动时只绘制选区预览")
+        onNodeWithTag("editor-content").performMouseInput { release() }
+        awaitIdle()
+        assertEquals(1, startedCount)
+        assertEquals(1, updatedCount)
+    }
+
+    @Test
+    fun desktop_doubleClickSelectsWordAfterInputLayerMoves() = runComposeUiTest {
+        val state = mutableStateOf(buildState(isReadOnly = false))
+        val cursor = EditorCursorState()
+        val cache = buildHighlightCache(state.value)
+        var selected: String? = null
+        setContent {
+            NativeCodeEditor(
+                state = state.value,
+                cursor = cursor,
+                onLineContentChange = { _, _ -> },
+                onCursorChange = { line, column ->
+                    cursor.line = line
+                    cursor.column = column
+                },
+                onSelectionStarted = { _, _ -> },
+                onSelectionUpdated = { _, _ -> },
+                onSelectWord = { line, col ->
+                    val text = state.value.content.getLine(line)
+                    WordBoundary.wordRangeAt(text, col)?.let { (start, end) ->
+                        selected = text.substring(start, end)
+                        state.value = state.value.copy(selection = SelectionRange(line, start, line, end))
+                    }
+                },
+                onSelectionCleared = { state.value = state.value.copy(selection = null) },
+                onFontSizeChanged = {},
+                highlightCache = cache,
+            )
+        }
+
+        val viewport = onNodeWithTag("editor-content")
+        val rowY = onNodeWithText("beta line one").fetchSemanticsNode().boundsInRoot.center.y -
+            viewport.fetchSemanticsNode().boundsInRoot.top
+        val position = Offset(14f, rowY)
+        viewport.performMouseInput { click(position) }
+        awaitIdle()
+        assertEquals(1, cursor.line)
+        assertNull(selected)
+
+        viewport.performMouseInput {
+            advanceEventTime(60)
+            click(position)
+        }
+        awaitIdle()
+        assertEquals("beta", selected)
+        assertEquals(SelectionRange(1, 0, 1, 4), state.value.selection)
+    }
+
+    @Test
+    fun desktop_scrollOverInputLayerMovesViewportWithoutSelecting() = runComposeUiTest {
+        val state = buildState(isReadOnly = false).copy(
+            content = LineBuffer((0..100).joinToString("\n") { "line $it" }),
         )
+        val cursor = EditorCursorState().apply { column = 2 }
+        val cache = buildHighlightCache(state)
+        val listState = LazyListState()
+        setContent {
+            NativeCodeEditor(
+                state = state,
+                cursor = cursor,
+                onLineContentChange = { _, _ -> },
+                onCursorChange = { _, _ -> error("滚动改变了光标") },
+                onSelectionStarted = { _, _ -> error("滚动触发了选区") },
+                onSelectionUpdated = { _, _ -> error("滚动更新了选区") },
+                onSelectionCleared = {},
+                onFontSizeChanged = {},
+                highlightCache = cache,
+                externalListState = listState,
+            )
+        }
+
+        onNodeWithTag("editor-basictextfield").performMouseInput {
+            moveTo(center)
+            scroll(120f)
+        }
+        awaitIdle()
+        assertTrue(listState.firstVisibleItemIndex > 0)
     }
 
     @Test
@@ -336,7 +420,7 @@ class NativeCodeEditorTest {
         val cursorBefore = state.value.cursorLine to state.value.cursorColumn
 
         // AC-H1：点按手柄区域应被手柄消费，不穿透到文本层（否则选区清空/光标被导走）
-        onAllNodesWithTag("editor-drag-handle").get(0).performClick()
+        onAllNodesWithTag("editor-drag-handle").get(0).performTouchInput { click() }
         mainClock.advanceTimeBy(300)
         awaitIdle()
 

@@ -195,6 +195,32 @@ class NativeEditorSessionIoTest {
         }
 
     @Test
+    fun archiveSaveRejectsInvalidXmlAndStagesValidXmlWithoutWriting() = runTest {
+        write("<old/>")
+        val bridge = object : EditorFileBridge {
+            override fun validateRecompile(apkPath: String, entryName: String, content: String): Result<Unit> =
+                if (content == "<valid/>") Result.success(Unit) else Result.failure(IllegalArgumentException("invalid XML"))
+
+            override fun recompile(apkPath: String, entryName: String, content: String): Result<Unit> =
+                error("Save must wait for the archive update confirmation")
+        }
+        val editor = NativeEditorViewModel(defaultDispatcher = testDispatcher, ioDispatcher = testDispatcher, fileBridge = bridge)
+        editor.loadDraft(draftText = "<invalid/>", filePath = file.absolutePath, session = EditorSession())
+        advanceUntilIdle()
+        editor.setSourceContext("original.apk", "AndroidManifest.xml")
+        assertFalse(editor.save())
+        assertTrue(editor.state.value.isModified)
+        assertEquals("<old/>", file.readText())
+        editor.loadDraft(draftText = "<valid/>", filePath = file.absolutePath, session = EditorSession())
+        advanceUntilIdle()
+        editor.setSourceContext("original.apk", "AndroidManifest.xml")
+        assertTrue(editor.save())
+        assertEquals("<valid/>", editor.pendingArchiveContent())
+        assertFalse(editor.state.value.isModified)
+        assertEquals("<old/>", file.readText())
+    }
+
+    @Test
     fun loadDraftOfADeletedFileStillReportsModified() =
         runTest {
             val gone = File.createTempFile("editor-session-gone", ".kt")

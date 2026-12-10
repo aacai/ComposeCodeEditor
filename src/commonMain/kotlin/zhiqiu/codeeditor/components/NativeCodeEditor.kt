@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
@@ -74,6 +76,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.collection.MutableIntObjectMap
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -637,7 +640,12 @@ fun NativeCodeEditor(
     var dragPreviewSelection by remember { mutableStateOf<SelectionRange?>(null) }
     // 空白处长按/双击：在光标处弹出仅含粘贴的菜单（无选区）
     var pasteMenuCaret by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    val displaySelection = dragPreviewSelection ?: state.selection
+    val desktop = isDesktopPlatform()
+    var usingMouse by remember { mutableStateOf(desktop) }
+    val committedSelection = rememberUpdatedState(state.selection)
+    val displaySelection = remember {
+        derivedStateOf { dragPreviewSelection ?: committedSelection.value }
+    }
     // pointerInput 块生命周期内读取最新选区，避免闭包陈旧导致「有菜单却拖不动」
     val latestSelection by rememberUpdatedState(state.selection)
     val latestOnCursorChange by rememberUpdatedState(onCursorChange)
@@ -647,11 +655,11 @@ fun NativeCodeEditor(
     val latestOnSelectWord by rememberUpdatedState(onSelectWord)
     val latestIsReadOnly by rememberUpdatedState(state.isReadOnly)
     val currentFontSize by rememberUpdatedState(state.fontSize)
-    val latestHScroll by
-        rememberUpdatedState(
-            if (state.isWordWrap) 0f else horizontalScrollState.value.toFloat(),
-        )
     val latestIsWordWrapState by rememberUpdatedState(state.isWordWrap)
+    val horizontalScrollOffset = remember(horizontalScrollState) {
+        derivedStateOf { if (latestIsWordWrapState) 0f else horizontalScrollState.value.toFloat() }
+    }
+    val latestHScroll by horizontalScrollOffset
     val rightGutter = state.rightGutterDp.dp
 
     // 括号对竖条 + 配对括号高亮（MINIMAL 模式关闭以保性能）
@@ -1251,31 +1259,102 @@ fun NativeCodeEditor(
                         remember {
                             derivedStateOf {
                                 val anchorLine =
-                                    if (!latestHasSelection) {
-                                        cursor.line
-                                    } else {
-                                        inputLayerLineState.value
-                                    }
+                                    latestSelection?.let { selection ->
+                                        if (selection.startLine == selection.endLine) selection.startLine
+                                        else inputLayerLineState.value
+                                    } ?: cursor.line
                                 val vis =
                                     latestWrapRowsLayout.firstRowOf(
                                         latestFoldViewport.nearestVisibleAtOrBefore(anchorLine),
                                     )
-                                val lineTop = rowTopOf(vis)
                                 // 换行模式：输入层是单行窗口，贴在光标所在视觉行
-                                if (state.isWordWrap && visCols > 0) {
-                                    val caretRow = wrapRowOfColumn(cursor.column, visCols)
-                                    lineTop + caretRow * lineHeightPx
+                                val wrap = latestWrapRowsLayout
+                                if (wrap.isWrap) {
+                                    val caretRow = wrapRowOfColumn(cursor.column, wrap.visCols)
+                                        .coerceAtMost((wrap.rowsOf(anchorLine) - 1).coerceAtLeast(0))
+                                    rowTopOf(vis + caretRow)
                                 } else {
-                                    lineTop
+                                    rowTopOf(vis)
                                 }
                             }
                         }
 
                     // 当前行高亮已下沉到每个内容行内部（见 items 里的 drawBehind）：
                     // 覆盖层方案在移动后会残留旧位置的黄带，且 Y 靠行高估算与真实排版有偏差。
+                    val textInputModifier =
+                        if (desktop) {
+                            Modifier.desktopTextSelection(
+                                document = state.content,
+                                listState = contentListState,
+                                horizontalScroll = horizontalScrollState.takeUnless { state.isWordWrap },
+                                onPointerType = { usingMouse = it == PointerType.Mouse },
+                                hitTest = { position ->
+                                    val scroll = latestHScroll
+                                    val (line, col) = mapToLineCol(
+                                        pos = Offset(position.x + scroll, position.y),
+                                        lines = latestLines,
+                                        foldViewport = latestFoldViewport,
+                                        lineLayouts = lineLayouts,
+                                        contentListState = contentListState,
+                                        lineHeightPx = lineHeightPx,
+                                        scrollPx = scroll,
+                                        viewportWidthPx = viewportWidthPx,
+                                        sliceCharWidthPx = sliceCharWidthPx,
+                                        isWordWrap = latestIsWordWrapState,
+                                        caretColumn = cursor.column,
+                                        wrapRowsLayout = latestWrapRowsLayout,
+                                        rowLayouts = rowLayouts,
+                                    )
+                                    CaretPosition(line, col)
+                                },
+                                selectionAnchor = {
+                                    val selection = latestSelection?.normalize()
+                                    if (selection != null && cursor.line == selection.startLine &&
+                                        cursor.column == selection.startCol
+                                    ) {
+                                        CaretPosition(selection.endLine, selection.endCol)
+                                    } else if (selection != null) {
+                                        CaretPosition(selection.startLine, selection.startCol)
+                                    } else {
+                                        CaretPosition(cursor.line, cursor.column)
+                                    }
+                                },
+                                onClick = { caret, count ->
+                                    pasteMenuCaret = null
+                                    when (count) {
+                                        2 -> latestOnSelectWord(caret.line, caret.column)
+                                        3 -> onSelectLine(caret.line)
+                                        else -> {
+                                            if (latestHasSelection) latestOnSelectionCleared()
+                                            latestOnCursorChange(caret.line, caret.column)
+                                        }
+                                    }
+                                    if (!latestIsReadOnly) requestEditFocus()
+                                },
+                                onDrag = { anchor, focus ->
+                                    isSelecting = true
+                                    dragPreviewSelection =
+                                        SelectionRange(anchor.line, anchor.column, focus.line, focus.column)
+                                            .normalize()
+                                },
+                                onCommit = { anchor, focus ->
+                                    pasteMenuCaret = null
+                                    latestOnSelectionStarted(anchor.line, anchor.column)
+                                    if (anchor != focus) latestOnSelectionUpdated(focus.line, focus.column)
+                                    if (!latestIsReadOnly) requestEditFocus()
+                                },
+                                onDragFinished = {
+                                    dragPreviewSelection = null
+                                    isSelecting = false
+                                },
+                            )
+                        } else {
+                            Modifier
+                        }
                     LazyColumnScrollbar(
                         listState = contentListState,
                         autoHide = true,
+                        contentModifier = Modifier.fillMaxSize().then(textInputModifier),
                     ) {
                         LazyColumn(
                             state = contentListState,
@@ -1309,17 +1388,14 @@ fun NativeCodeEditor(
                                             // 起选所在行：横滑时在该行上下留一点容差，避免轻微抖 Y 就扩到邻行
                                             var selectionHomeLine = -1
                                             var lastSelectUpdate = 0L
-                                            // Desktop：按下点映射出的行列，用于「拖动即选」起锚
-                                            var desktopStartLine = -1
-                                            var desktopStartCol = 0
-                                            val dragSelectOnDesktop = isDesktopPlatform()
                                             while (true) {
                                                 val event =
                                                     awaitPointerEvent()
                                                 val pressedChanges =
                                                     event.changes.filter {
-                                                        it.pressed
+                                                        it.pressed && (!desktop || it.type != PointerType.Mouse)
                                                     }
+                                                if (desktop && event.changes.any { it.type == PointerType.Mouse }) continue
                                                 if (pressedChanges.isEmpty()) {
                                                     if (isSelecting) {
                                                         dragPreviewSelection
@@ -1355,8 +1431,6 @@ fun NativeCodeEditor(
                                                     movedDuringPress =
                                                         false
                                                     selectionHomeLine = -1
-                                                    desktopStartLine = -1
-                                                    desktopStartCol = 0
                                                     lastSelectUpdate = 0L
                                                     continue
                                                 }
@@ -1367,8 +1441,6 @@ fun NativeCodeEditor(
                                                     selectionStarted = false
                                                     isSelecting = false
                                                     selectionHomeLine = -1
-                                                    desktopStartLine = -1
-                                                    desktopStartCol = 0
                                                     continue
                                                 }
                                                 val pos =
@@ -1383,55 +1455,6 @@ fun NativeCodeEditor(
                                                         false
                                                     selectionStarted =
                                                         false
-                                                    // Desktop：记录按下点的行列作为拖选锚点
-                                                    if (dragSelectOnDesktop) {
-                                                        val contentPos =
-                                                            Offset(pos.x + latestHScroll, pos.y)
-                                                        val (sl, sc) =
-                                                            mapToLineCol(
-                                                                contentPos,
-                                                                latestLines,
-                                                                latestFoldViewport,
-                                                                lineLayouts,
-                                                                contentListState,
-                                                                lineHeightPx,
-                                                                latestHScroll,
-                                                                viewportWidthPx,
-                                                                sliceCharWidthPx,
-                                                                latestIsWordWrapState,
-                                                                cursor.column,
-                                                                wrapRowsLayout,
-                                                                if (state.isWordWrap) rowLayouts else null,
-                                                            )
-                                                        desktopStartLine = sl
-                                                        desktopStartCol =
-                                                            mapColOnLine(
-                                                                contentPos.x,
-                                                                sl,
-                                                                latestLines,
-                                                                if (state.isWordWrap) rowLayouts else lineLayouts,
-                                                                lineHeightPx,
-                                                                latestHScroll,
-                                                                viewportWidthPx,
-                                                                sliceCharWidthPx,
-                                                                latestIsWordWrapState,
-                                                                cursor.column,
-                                                                rowInLine =
-                                                                    if (state.isWordWrap) {
-                                                                        ((
-                                                                            contentListState.firstVisibleItemIndex +
-                                                                                ((contentPos.y +
-                                                                                    contentListState.firstVisibleItemScrollOffset) /
-                                                                                    lineHeightPx).toInt()
-                                                                            ).coerceAtLeast(0) -
-                                                                            wrapRowsLayout.firstRowOf(sl).coerceAtLeast(0)
-                                                                        ).coerceAtLeast(0)
-                                                                    } else {
-                                                                        0
-                                                                    },
-                                                                visCols = visCols,
-                                                            )
-                                                    }
                                                     val scrollIndex0 =
                                                         contentListState.firstVisibleItemIndex
                                                     val scrollOffset0 =
@@ -1552,30 +1575,6 @@ fun NativeCodeEditor(
                                                     if (dist > 28f) {
                                                         movedDuringPress =
                                                             true
-                                                        // Desktop：鼠标/触控板拖动即进入选中态（无需先长按），
-                                                        // 用按下点作锚点，后续 Move 走与长按后相同的扩选路径。
-                                                        if (dragSelectOnDesktop &&
-                                                            !isSelecting &&
-                                                            !selectionStarted &&
-                                                            !latestIsReadOnly &&
-                                                            desktopStartLine >= 0
-                                                        ) {
-                                                            pasteMenuCaret = null
-                                                            latestOnSelectionStarted(
-                                                                desktopStartLine,
-                                                                desktopStartCol,
-                                                            )
-                                                            isSelecting = true
-                                                            selectionStarted = true
-                                                            selectionHomeLine = desktopStartLine
-                                                            dragPreviewSelection =
-                                                                SelectionRange(
-                                                                    desktopStartLine,
-                                                                    desktopStartCol,
-                                                                    desktopStartLine,
-                                                                    desktopStartCol,
-                                                                )
-                                                        }
                                                     }
                                                     // 选区存在时，正文普通拖拽不再触发扩选：交给 LazyColumn 自由滚动看代码，
                                                     // 多选仅保留「拖拽选区手柄」与「长按起选后拖拽」两种方式。
@@ -1588,7 +1587,7 @@ fun NativeCodeEditor(
                                                                     pos.x + latestHScroll,
                                                                     pos.y,
                                                                 )
-val (rawLine, _) =
+                                                            val (rawLine, _) =
                                                                     mapToLineCol(
                                                                         contentPos,
                                                                         lines,
@@ -1822,16 +1821,7 @@ val (rawLine, _) =
                                             onCursorChange(line, col)
                                         },
                                         onRequestEditFocus = requestEditFocus,
-                                        // 仅相交行携带选区，缩小拖选时无关行的脏区；
-                                        // 全局是否有选区另传，避免点其它行时漏清选区/菜单
-                                        selection =
-                                            displaySelection?.takeIf { it.coversLine(logicalIndex) },
-                                        editorHasSelection =
-                                            displaySelection?.normalize()?.isNotEmpty() == true,
-                                        onSelectionStarted =
-                                        onSelectionStarted,
-                                        onSelectionUpdated =
-                                        onSelectionUpdated,
+                                        selection = displaySelection,
                                         onSelectionCleared = {
                                             pasteMenuCaret = null
                                             onSelectionCleared()
@@ -1929,7 +1919,168 @@ val (rawLine, _) =
                                 }
                             }
                         }
-                    }
+                        }
+
+                        // 单一持久输入层：常驻叠加在当前行之上（在手柄层之下，避免挡住长按选词与拖动手柄）。
+                        // 有选区时仅隐藏输入层（保持挂载以保留键盘焦点），避免拖选时 InputLayer 跟着光标跳行造成闪烁。
+                        if (!state.isReadOnly) {
+                            // 包一层小组件读 cursor：组合读收敛到 Host 自身，点击不失效本大作用域
+                            EditorInputLayerHost(
+                                cursor = cursor,
+                                selection = state.selection,
+                                isReadOnly = state.isReadOnly,
+                                frozenLine = inputLayerLineState,
+                                frozenColumn = inputLayerColumnState,
+                                lines = lines,
+                                tabSize = state.tabSize,
+                                fontSize = state.fontSize,
+                                lineHeightSp = lineHeightDp.value.sp,
+                                theme = theme,
+                                focusRequester = focusRequester,
+                                lineLayouts = lineLayouts,
+                                onLineContentChange = onLineContentChange,
+                                onCursorChange = onCursorChange,
+                                onEnterKey = onEnterKey,
+                                onEditorShortcut = onEditorShortcut,
+                                onPasteText = onPasteText,
+                                onBackspaceAtLineStart = { onEditorShortcut(EditorShortcut.BackspaceAtLineStart) },
+                                onCopy = onCopy,
+                                onCut = onCut,
+                                onPaste = onPaste,
+                                onSelectionTyped = onSelectionTyped,
+                                horizontalScrollState = horizontalScrollState,
+                                charWidthPx = sliceCharWidthPx,
+                                viewportWidthPx = with(density) { viewportWidth.toPx() },
+                                isWordWrap = state.isWordWrap,
+                                selectionDragging = isSelecting || isHandleDragging,
+                                onSelectionStarted = onSelectionStarted,
+                                onSelectionUpdated = onSelectionUpdated,
+                                onSelectionBoxChanged = onSelectionBoxChanged,
+                                onSelectionCleared = {
+                                    pasteMenuCaret = null
+                                    onSelectionCleared()
+                                },
+                                visColsProvider = { wrapRowsLayoutState.visCols },
+                                onLineLongPress = { line, col ->
+                                    val text = lines.getOrNull(line).orEmpty()
+                                    if (WordBoundary.wordRangeAt(text, col) != null) {
+                                        pasteMenuCaret = null
+                                        onSelectWord(line, col)
+                                    } else if (!state.isReadOnly) {
+                                        pasteMenuCaret = line to col
+                                        onSelectionCleared()
+                                        onCursorChange(line, col)
+                                    }
+                                },
+                                modifier =
+                                    Modifier
+                                        .offset {
+                                            IntOffset(
+                                                inputLayerOffsetX.value
+                                                    .roundToInt(),
+                                                currentLineTopY.value
+                                                    .roundToInt(),
+                                            )
+                                        }.width(contentWidth)
+                                        .height(lineHeightDp)
+                                        .then(
+                                            if (desktop) {
+                                                Modifier.scrollable(
+                                                    state = contentListState,
+                                                    orientation = Orientation.Vertical,
+                                                    reverseDirection = true,
+                                                    enabled = !isSelecting,
+                                                ).scrollable(
+                                                    state = horizontalScrollState,
+                                                    orientation = Orientation.Horizontal,
+                                                    reverseDirection = true,
+                                                    enabled = !isSelecting && !state.isWordWrap,
+                                                )
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .alpha(
+                                            if (state.selection == null) {
+                                                1f
+                                            } else {
+                                                0f
+                                            },
+                                        ),
+                            )
+                        }
+
+                        // 可拖拽水滴手柄图层：Android 风格插入游标 + 选区双手柄
+                        // 手指拖选过程中隐藏手柄，避免错误坐标下手柄乱跳；松手后再显示
+                        HandleLayer(
+                            selection = state.selection,
+                            showTouchHandles = !usingMouse,
+                            cursor = cursor,
+                            isReadOnly = state.isReadOnly,
+                            handlesVisible = !isSelecting,
+                            lines = lines,
+                            foldViewport = foldViewport,
+                            lineLayouts = lineLayouts,
+                            contentListState = contentListState,
+                            lineHeightPx = lineHeightPx,
+                            fontSize = state.fontSize,
+                            theme = theme,
+                            scrollOffset = horizontalScrollOffset,
+                            viewportWidthPx = viewportWidthPx,
+                            sliceCharWidthPx = sliceCharWidthPx,
+                            isWordWrap = state.isWordWrap,
+                            wrapRowsLayout = wrapRowsLayout,
+                            rowLayouts = rowLayouts,
+                            onCursorChange = onCursorChange,
+                            onSelectionHandleDragged = onSelectionHandleDragged,
+                            onSelectionCleared = onSelectionCleared,
+                            onHandleDragActiveChange = { active ->
+                                isHandleDragging = active
+                            },
+                            onDragSelectionPreview = { dragPreviewSelection = it },
+                            // clipToBounds：手柄触摸区 48dp 宽、以插入点为中心，选区起点在 col0 时
+                            // 左缘会溢出内容区左缘（行号列右缘）吞掉行号点击。裁剪掉溢出部分，
+                            // 竖线仍在真实插入点（≥0）可见可拖，保留操控性且不影响行号区域。
+                            modifier = Modifier.fillMaxSize().clipToBounds(),
+                        )
+
+                        // 松手后用系统 TextToolbar；非空选区显示完整菜单，空白处显示粘贴菜单
+                        SystemSelectionToolbar(
+                            selection = state.selection,
+                            caretPaste = pasteMenuCaret,
+                            visible =
+                                (!usingMouse || state.isReadOnly) &&
+                                    !isSelecting &&
+                                    !isHandleDragging &&
+                                    (
+                                        state.selection?.isNotEmpty() == true ||
+                                            (pasteMenuCaret != null && !state.isReadOnly)
+                                        ),
+                            lines = lines,
+                            foldViewport = foldViewport,
+                            lineLayouts = lineLayouts,
+                            contentListState = contentListState,
+                            lineHeightPx = lineHeightPx,
+                            scrollOffset = horizontalScrollOffset,
+                            viewportWidthPx = viewportWidthPx,
+                            sliceCharWidthPx = sliceCharWidthPx,
+                            isWordWrap = state.isWordWrap,
+                            wrapRowsLayout = wrapRowsLayout,
+                            rowLayouts = rowLayouts,
+                            isReadOnly = state.isReadOnly,
+                            onCopy = onCopy,
+                            onCut = onCut,
+                            onPaste = {
+                                onPaste()
+                                pasteMenuCaret = null
+                            },
+                            onSelectAll = onSelectAll,
+                            onTranslate = onTranslate,
+                            // 勿用 fillMaxSize：空 Box 在部分平台会挡住下层 LazyColumn 的长按/点击。
+                            // 仅需定位锚点，用 0 尺寸占位即可。
+                            modifier = Modifier,
+                        )
+
                     }
 
                     // 底部横向滚动条：非换行模式下可视化横向滚动位置并支持拖拽（FR-008/FR-009）。
@@ -1943,157 +2094,6 @@ val (rawLine, _) =
                                     .height(8.dp),
                         )
                     }
-
-                    // 单一持久输入层：常驻叠加在当前行之上（在手柄层之下，避免挡住长按选词与拖动手柄）。
-                    // 有选区时仅隐藏输入层（保持挂载以保留键盘焦点），避免拖选时 InputLayer 跟着光标跳行造成闪烁。
-                    if (!state.isReadOnly) {
-                        // 包一层小组件读 cursor：组合读收敛到 Host 自身，点击不失效本大作用域
-                        EditorInputLayerHost(
-                            cursor = cursor,
-                            selection = state.selection,
-                            isReadOnly = state.isReadOnly,
-                            frozenLine = inputLayerLineState,
-                            frozenColumn = inputLayerColumnState,
-                            lines = lines,
-                            tabSize = state.tabSize,
-                            fontSize = state.fontSize,
-                            lineHeightSp = lineHeightDp.value.sp,
-                            theme = theme,
-                            focusRequester = focusRequester,
-                            lineLayouts = lineLayouts,
-                            onLineContentChange = onLineContentChange,
-                            onCursorChange = onCursorChange,
-                            onEnterKey = onEnterKey,
-                            onEditorShortcut = onEditorShortcut,
-                            onPasteText = onPasteText,
-                            onBackspaceAtLineStart = { onEditorShortcut(EditorShortcut.BackspaceAtLineStart) },
-                            onCopy = onCopy,
-                            onCut = onCut,
-                            onPaste = onPaste,
-                            onSelectionTyped = onSelectionTyped,
-                            horizontalScrollState = horizontalScrollState,
-                            charWidthPx = sliceCharWidthPx,
-                            viewportWidthPx = with(density) { viewportWidth.toPx() },
-                            isWordWrap = state.isWordWrap,
-                            selectionDragging = isSelecting || isHandleDragging,
-                            onSelectionStarted = onSelectionStarted,
-                            onSelectionUpdated = onSelectionUpdated,
-                            onSelectionBoxChanged = onSelectionBoxChanged,
-                            onSelectionCleared = {
-                                pasteMenuCaret = null
-                                onSelectionCleared()
-                            },
-                            visColsProvider = { wrapRowsLayoutState.visCols },
-                            onLineLongPress = { line, col ->
-                                val text = lines.getOrNull(line).orEmpty()
-                                if (WordBoundary.wordRangeAt(text, col) != null) {
-                                    pasteMenuCaret = null
-                                    onSelectWord(line, col)
-                                } else if (!state.isReadOnly) {
-                                    pasteMenuCaret = line to col
-                                    onSelectionCleared()
-                                    onCursorChange(line, col)
-                                }
-                            },
-                            modifier =
-                                Modifier
-                                    .offset {
-                                        IntOffset(
-                                            inputLayerOffsetX.value
-                                                .roundToInt(),
-                                            currentLineTopY.value
-                                                .roundToInt(),
-                                        )
-                                    }.width(contentWidth)
-                                    .height(lineHeightDp)
-                                    .alpha(
-                                        if (state.selection == null) {
-                                            1f
-                                        } else {
-                                            0f
-                                        },
-                                    ),
-                        )
-                    }
-
-                    // 可拖拽水滴手柄图层：Android 风格插入游标 + 选区双手柄
-                    // 手指拖选过程中隐藏手柄，避免错误坐标下手柄乱跳；松手后再显示
-                    HandleLayer(
-                        selection = displaySelection,
-                        cursor = cursor,
-                        isReadOnly = state.isReadOnly,
-                        handlesVisible = !isSelecting,
-                        lines = lines,
-                        foldViewport = foldViewport,
-                        lineLayouts = lineLayouts,
-                        contentListState = contentListState,
-                        lineHeightPx = lineHeightPx,
-                        fontSize = state.fontSize,
-                        theme = theme,
-                        horizontalScrollOffset =
-                            if (state.isWordWrap) {
-                                0f
-                            } else {
-                                horizontalScrollState.value.toFloat()
-                            },
-                        viewportWidthPx = viewportWidthPx,
-                        sliceCharWidthPx = sliceCharWidthPx,
-                        isWordWrap = state.isWordWrap,
-                        wrapRowsLayout = wrapRowsLayout,
-                        rowLayouts = rowLayouts,
-                        onCursorChange = onCursorChange,
-                        onSelectionHandleDragged = onSelectionHandleDragged,
-                        onSelectionCleared = onSelectionCleared,
-                        onHandleDragActiveChange = { active ->
-                            isHandleDragging = active
-                        },
-                        onDragSelectionPreview = { dragPreviewSelection = it },
-                        // clipToBounds：手柄触摸区 48dp 宽、以插入点为中心，选区起点在 col0 时
-                        // 左缘会溢出内容区左缘（行号列右缘）吞掉行号点击。裁剪掉溢出部分，
-                        // 竖线仍在真实插入点（≥0）可见可拖，保留操控性且不影响行号区域。
-                        modifier = Modifier.fillMaxSize().clipToBounds(),
-                    )
-
-                    // 松手后用系统 TextToolbar；非空选区显示完整菜单，空白处显示粘贴菜单
-                    SystemSelectionToolbar(
-                        selection = state.selection,
-                        caretPaste = pasteMenuCaret,
-                        visible =
-                            !isSelecting &&
-                                !isHandleDragging &&
-                                (
-                                    state.selection?.isNotEmpty() == true ||
-                                        (pasteMenuCaret != null && !state.isReadOnly)
-                                    ),
-                        lines = lines,
-                        foldViewport = foldViewport,
-                        lineLayouts = lineLayouts,
-                        contentListState = contentListState,
-                        lineHeightPx = lineHeightPx,
-                        horizontalScrollOffset =
-                            if (state.isWordWrap) {
-                                0f
-                            } else {
-                                horizontalScrollState.value.toFloat()
-                            },
-                        viewportWidthPx = viewportWidthPx,
-                        sliceCharWidthPx = sliceCharWidthPx,
-                        isWordWrap = state.isWordWrap,
-                        wrapRowsLayout = wrapRowsLayout,
-                        rowLayouts = rowLayouts,
-                        isReadOnly = state.isReadOnly,
-                        onCopy = onCopy,
-                        onCut = onCut,
-                        onPaste = {
-                            onPaste()
-                            pasteMenuCaret = null
-                        },
-                        onSelectAll = onSelectAll,
-                        onTranslate = onTranslate,
-                        // 勿用 fillMaxSize：空 Box 在部分平台会挡住下层 LazyColumn 的长按/点击。
-                        // 仅需定位锚点，用 0 尺寸占位即可。
-                        modifier = Modifier,
-                    )
 
                 }
             }
@@ -2160,11 +2160,14 @@ private fun mapToLineCol(
 ): Pair<Int, Int> {
     val firstIndex = contentListState.firstVisibleItemIndex
     val firstOffset = contentListState.firstVisibleItemScrollOffset
+    val visibleItems = contentListState.layoutInfo.visibleItemsInfo
+    val visibleRow = visibleItems.firstOrNull { pos.y >= it.offset && pos.y < it.offset + it.size }?.index
+        ?: (if (pos.y < 0f) visibleItems.firstOrNull()?.index else visibleItems.lastOrNull()?.index)
+        ?: firstIndex + kotlin.math.floor((pos.y + firstOffset) / lineHeightPx).toInt()
     // 换行模式：视觉行 → (逻辑行, 行内序号)，列 = 行首列 + 行切片局部列
     if (wrapRowsLayout != null && wrapRowsLayout.isWrap) {
         val rowIndex =
-            (firstIndex + ((pos.y + firstOffset) / lineHeightPx).toInt())
-                .coerceIn(0, (wrapRowsLayout.totalRows - 1).coerceAtLeast(0))
+            visibleRow.coerceIn(0, (wrapRowsLayout.totalRows - 1).coerceAtLeast(0))
         val logical =
             wrapRowsLayout.logicalAtRow(rowIndex)
                 .coerceIn(0, lines.lastIndex.coerceAtLeast(0))
@@ -2188,8 +2191,7 @@ private fun mapToLineCol(
         return logical to col
     }
     val visibleIndex =
-        (firstIndex + ((pos.y + firstOffset) / lineHeightPx).toInt())
-            .coerceIn(0, (foldViewport.visibleCount - 1).coerceAtLeast(0))
+        visibleRow.coerceIn(0, (foldViewport.visibleCount - 1).coerceAtLeast(0))
     val lineIndex = foldViewport.logicalAt(visibleIndex)
         .coerceIn(0, lines.lastIndex.coerceAtLeast(0))
     return lineIndex to mapColOnLine(pos.x, lineIndex, lines, lineLayouts, lineHeightPx, scrollPx, viewportWidthPx, sliceCharWidthPx, isWordWrap, caretColumn)
@@ -2240,17 +2242,19 @@ private fun mapColOnLine(
         sliceEnd = line.length
         lr = lineLayouts[lineIndex]
     }
+    val sliceX = if (isWordWrap && visCols > 0) 0f else sliceStart * sliceCharWidthPx
     return if (lr != null) {
         val local =
             Offset(
-                x = (contentX - sliceStart * sliceCharWidthPx).coerceAtLeast(0f),
+                x = (contentX - sliceX).coerceAtLeast(0f),
                 y = (lr.size.height / 2f).coerceAtLeast(0f),
             )
-        (lr.getOffsetForPosition(local) + sliceStart).coerceIn(0, line.length)
+        (lr.getOffsetForPosition(local) + sliceStart).coerceIn(sliceStart, sliceEnd)
     } else {
-        val cw = computeCharWidth(lineLayouts) ?: (lineHeightPx * 0.6f)
-        (sliceStart + ((contentX - sliceStart * sliceCharWidthPx) / cw).toInt())
-            .coerceIn(0, line.length)
+        val cw = sliceCharWidthPx.takeIf { it > 0f }
+            ?: computeCharWidth(lineLayouts) ?: (lineHeightPx * 0.6f)
+        (sliceStart + ((contentX - sliceX) / cw).roundToInt())
+            .coerceIn(sliceStart, sliceEnd)
     }
 }
 
@@ -2281,11 +2285,7 @@ private fun ReadOnlyLine(
     enableSyntaxHighlight: Boolean,
     onCursorChange: (line: Int, column: Int) -> Unit,
     onRequestEditFocus: () -> Unit,
-    selection: SelectionRange?,
-    // 编辑器任意处是否有非空选区（可与本行 selection 不同：本行参数只服务相交高亮）
-    editorHasSelection: Boolean = false,
-    onSelectionStarted: (line: Int, col: Int) -> Unit,
-    onSelectionUpdated: (line: Int, col: Int) -> Unit,
+    selection: State<SelectionRange?>,
     onSelectionCleared: () -> Unit,
     onSelectWord: (line: Int, col: Int) -> Unit,
     onBlankContextMenu: (line: Int, col: Int) -> Unit = { _, _ -> },
@@ -2310,18 +2310,15 @@ private fun ReadOnlyLine(
     rowLayouts: LineLayoutStore? = null,
     rowInLine: Int = 0,
 ) {
-    // pointerInput(lineIndex, selection != null) 只在行/选区变化时重启，闭包里的 sliceStart 会随
-    // 滚动陈旧 → 点击列 = 实时局部列 + 陈旧切片起点 = 偏离（VSCode 对齐：用实时滚动重算切片起点）。
     val rowScope = rememberCoroutineScope()
     val latestLine by rememberUpdatedState(line)
-    val latestScrollPx by rememberUpdatedState(horizontalScrollState?.value?.toFloat() ?: 0f)
     val latestCharWidth by rememberUpdatedState(charWidthPx)
     val latestViewportWidthPx by rememberUpdatedState(viewportWidthPx)
     val latestCursorColumn by rememberUpdatedState(cursorColumn)
-    // 全局选区变化时，未相交行的 pointerInput 不会因 key 重启，必须用最新值判断是否清选区
-    val latestEditorHasSelection by rememberUpdatedState(editorHasSelection || selection != null)
     val latestOnSelectionCleared by rememberUpdatedState(onSelectionCleared)
     val latestOnCursorChange by rememberUpdatedState(onCursorChange)
+    val latestOnSelectWord by rememberUpdatedState(onSelectWord)
+    val latestOnBlankContextMenu by rememberUpdatedState(onBlankContextMenu)
     // 换行视觉行切片起点固定（无横向滚动），非换行超长行用实时滚动重算切片起点
     fun liveSliceStart(line: String): Int {
         if (wrapRowRange != null) return wrapRowRange.first
@@ -2332,7 +2329,7 @@ private fun ReadOnlyLine(
         }
         return computeSuperLongSliceBounds(
             lineLength = line.length,
-            scrollPx = latestScrollPx,
+            scrollPx = horizontalScrollState?.value?.toFloat() ?: 0f,
             viewportWidthPx = latestViewportWidthPx,
             charWidthPx = latestCharWidth,
             isWordWrap = isWordWrap,
@@ -2347,12 +2344,10 @@ private fun ReadOnlyLine(
                 buildAnnotatedString { append(line) }
             }
         }
-    val lineSelectionRange = selection?.getSelectedRangeInLine(lineIndex)
     val lineDecorations =
         remember(
             lineIndex,
             line.length,
-            lineSelectionRange,
             searchMatches,
             searchCurrent,
             inlineHighlights[lineIndex],
@@ -2363,7 +2358,7 @@ private fun ReadOnlyLine(
             buildLineDecorations(
                 lineIndex = lineIndex,
                 lineLength = line.length,
-                selectionRange = lineSelectionRange,
+                selectionRange = null,
                 searchMatches = searchMatches,
                 searchCurrent = searchCurrent,
                 inlineHighlights = inlineHighlights,
@@ -2405,13 +2400,6 @@ private fun ReadOnlyLine(
         sliceStart = 0
         sliceEnd = line.length
     }
-    // 本行渲染布局：换行视觉行走 rowLayouts（key=rowKey），否则走整行表
-    val layoutForRow: TextLayoutResult? =
-        if (rowLayouts != null) {
-            rowLayouts[rowKey(lineIndex, rowInLine)]
-        } else {
-            null
-        }
     // 高亮列需映射到子串坐标（减去 sliceStart 并过滤窗口外），否则绘制会越界。
     // 只要布局是切片（换行视觉行 / 超长行窗口）就必须映射——包括 sliceStart==0 的
     // 第 0 行/首屏：此时布局仍是切片文本，全局列越界会让 getBoundingBox/getCursorRect
@@ -2429,6 +2417,16 @@ private fun ReadOnlyLine(
         } else {
             guideColumns
         }
+
+    val selectedColumns by remember(selection, lineIndex, sliceStart, sliceEnd) {
+        derivedStateOf {
+            selection.value?.getSelectedRangeInLine(lineIndex)?.let { range ->
+                val start = maxOf(range.first, sliceStart)
+                val end = minOf(range.last, sliceEnd - 1)
+                if (start <= end) (start - sliceStart)..(end - sliceStart) else null
+            }
+        }
+    }
 
     // 全选剪切后本行变为空串：LazyColumn 会复用 key=content_0 的同一项，
     // Compose Text 从非空变为空时底层字形图层常不失效，留下第一行视觉残留；
@@ -2463,7 +2461,17 @@ private fun ReadOnlyLine(
                             Modifier
                         },
                     ).drawBehind {
-                        val layoutResult = layoutForRow ?: lineLayouts[lineIndex]
+                        val layoutResult =
+                            if (rowLayouts != null) rowLayouts[rowKey(lineIndex, rowInLine)]
+                            else lineLayouts[lineIndex]
+                        selectedColumns?.let { range ->
+                            if (layoutResult != null && range.last < layoutResult.layoutInput.text.length) {
+                                drawPath(
+                                    layoutResult.getPathForRange(range.first, range.last + 1),
+                                    color = theme.selectionBackground,
+                                )
+                            }
+                        }
                         // 配对括号高亮（editorBracketMatch）
                         if (effectiveBracketCols.isNotEmpty() && layoutResult != null) {
                             for (col in effectiveBracketCols) {
@@ -2516,21 +2524,23 @@ private fun ReadOnlyLine(
                             }
                         }
                     }
-                    .pointerInput(lineIndex, selection != null) {
-                    val liveLine = latestLine
-                    val rowLr = layoutForRow
+                    .pointerInput(lineIndex, rowInLine, wrapRowRange, isReadOnly) {
+                    fun rowLayout() =
+                        if (rowLayouts != null) rowLayouts[rowKey(lineIndex, rowInLine)]
+                        else lineLayouts[lineIndex]
                     // 自定义点击/长按检测（不用 detectTapGestures）：测试环境注入的指针事件
                     // 天然带 consumed 标记，detectTapGestures 内部等待未消费的 up/取消语义，
                     // 导致内容行点击在测试里永远不触发；真机上行为等价（与输入层超长行点击同款方案）。
-                    fun lineRight(): Float = (rowLr ?: lineLayouts[lineIndex])?.getLineRight(0) ?: 0f
+                    fun lineRight(): Float = rowLayout()?.getLineRight(0) ?: 0f
 
                     fun mapColumn(offset: Offset): Int {
+                        val liveLine = latestLine
                         val pastEnd = offset.x > lineRight() + 4f
                         val liveStart = liveSliceStart(liveLine)
                         if (pastEnd) {
                             return if (wrapRowRange != null) wrapRowRange.second else liveLine.length
                         }
-                        val lr = rowLr ?: lineLayouts[lineIndex]
+                        val lr = rowLayout()
                         val raw = (lr?.getOffsetForPosition(offset) ?: 0) + liveStart
                         // 行首吸附：getOffsetForPosition 取「最近字符边界」，点在首字符右半边
                         // 会给出 col 1（落在首字符之后）。用户点行首时希望就是行首，
@@ -2538,7 +2548,7 @@ private fun ReadOnlyLine(
                         if (raw == liveStart + 1) {
                             val firstCharRight =
                                 lr?.let {
-                                    runCatching { it.getCursorRect(liveStart + 1).left }
+                                    runCatching { it.getCursorRect(1).left }
                                         .getOrNull()
                                 }
                             if (firstCharRight != null && offset.x <= firstCharRight) {
@@ -2550,6 +2560,7 @@ private fun ReadOnlyLine(
                     awaitPointerEventScope {
                         while (true) {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            if (isDesktopPlatform() && down.type == PointerType.Mouse) continue
                             down.consume()
                             val downPos = down.position
                             var cancelled = false
@@ -2561,10 +2572,10 @@ private fun ReadOnlyLine(
                                     val offset = downPos
                                     val column = mapColumn(offset)
                                     val pastEnd = offset.x > lineRight() + 4f
-                                    if (!pastEnd && WordBoundary.wordRangeAt(liveLine, column) != null) {
-                                        onSelectWord(lineIndex, column)
+                                    if (!pastEnd && WordBoundary.wordRangeAt(latestLine, column) != null) {
+                                        latestOnSelectWord(lineIndex, column)
                                     } else {
-                                        onBlankContextMenu(lineIndex, column)
+                                        latestOnBlankContextMenu(lineIndex, column)
                                     }
                                     if (!isReadOnly) onRequestEditFocus()
                                 }
@@ -2592,7 +2603,7 @@ private fun ReadOnlyLine(
                                 withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) {
                                     awaitFirstDown(requireUnconsumed = false)
                                 }
-                            if (secondDown != null) {
+                            if (secondDown != null && !(isDesktopPlatform() && secondDown.type == PointerType.Mouse)) {
                                 secondDown.consume()
                                 var secondCancelled = false
                                 var secondUpPos: Offset? = null
@@ -2615,10 +2626,10 @@ private fun ReadOnlyLine(
                                     val offset = secondUpPos
                                     val column = mapColumn(offset)
                                     val pastEnd = offset.x > lineRight() + 4f
-                                    if (!pastEnd && WordBoundary.wordRangeAt(liveLine, column) != null) {
-                                        onSelectWord(lineIndex, column)
+                                    if (!pastEnd && WordBoundary.wordRangeAt(latestLine, column) != null) {
+                                        latestOnSelectWord(lineIndex, column)
                                     } else {
-                                        onBlankContextMenu(lineIndex, column)
+                                        latestOnBlankContextMenu(lineIndex, column)
                                     }
                                     if (!isReadOnly) onRequestEditFocus()
                                     continue
@@ -2629,7 +2640,7 @@ private fun ReadOnlyLine(
                             // 点第 2/3 行时 selection==null，不能漏清全局选区与浮动菜单。
                             val offset = firstUpPos
                             val column = mapColumn(offset)
-                            if (latestEditorHasSelection) {
+                            if (selection.value != null) {
                                 latestOnSelectionCleared()
                             }
                             latestOnCursorChange(lineIndex, column)
@@ -2744,8 +2755,9 @@ private fun EditorInputLayerHost(
     visColsProvider: () -> Int = { 0 },
     modifier: Modifier = Modifier,
 ) {
-    val lineIndex = if (selection == null) cursor.line else frozenLine.value
-    val column = if (selection == null) cursor.column else frozenColumn.value
+    val singleLineSelection = selection?.takeIf { it.startLine == it.endLine }
+    val lineIndex = singleLineSelection?.startLine ?: if (selection == null) cursor.line else frozenLine.value
+    val column = if (selection == null || singleLineSelection != null) cursor.column else frozenColumn.value
     // 跨行选区映射不进单行输入层，输入照旧冻结；单行选区交给 InputLayer 镜像，
     // 键入才能覆盖或包裹它（对齐 Acode / CodeMirror）。
     val selectionOnLine =
@@ -2987,7 +2999,7 @@ private fun InputLayer(
     // 只按文本做 key 时从第 2 个空行换到第 3 个空行不会触发同步，
     // 上一行的 `\n` 留在字段里，下一次回车就累积成 2 个换行而被当成「粘贴两行」，
     // 表现为「连续回车最多建两个空行后卡住」。
-    LaunchedEffect(line, lineIndex, cursorColumn, canAcceptInput, winStart, winEnd, atLineStart) {
+    LaunchedEffect(line, lineIndex, cursorColumn, canAcceptInput, winStart, winEnd, atLineStart, selectionStart) {
         if (!canAcceptInput) return@LaunchedEffect
         appliedWinStart = winStart
         appliedWinEnd = winEnd
@@ -2997,7 +3009,7 @@ private fun InputLayer(
                 replace(0, length, mirrorText)
                 placeCursorBeforeCharAt(col)
             }
-        } else if (textFieldState.selection.collapsed && textFieldState.selection.start != col) {
+        } else if (selectionStart == null && textFieldState.selection != TextRange(col)) {
             // 键盘导航只挪光标、不挪文本，字段文本没变；不同步插入点的话下一次键入会落在旧列。
             // 上报侧的「光标与期望一致」守卫（见下方 snapshotFlow）已把这个回写判为回声，不会成环。
             textFieldState.edit {
@@ -3076,9 +3088,9 @@ private fun InputLayer(
                 val start = appliedWinStart.coerceIn(0, currentLine.length)
                 val end = appliedWinEnd.coerceIn(start, currentLine.length)
                 val newText =
-                    currentLine.substring(0, start) + plainText +
-                        currentLine.substring(end)
-                val nlIndex = newText.indexOf('\n')
+                    if (rawNewText == latestMirrorText) currentLine
+                    else currentLine.substring(0, start) + plainText + currentLine.substring(end)
+                val nlIndex = if (newText === currentLine) -1 else newText.indexOf('\n')
                 if (nlIndex >= 0) {
                     val col = currentCol.coerceIn(0, currentLine.length)
                     val before = currentLine.substring(0, col)
@@ -3194,6 +3206,7 @@ private fun InputLayer(
                     awaitPointerEventScope {
                         while (true) {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            if (isDesktopPlatform() && down.type == PointerType.Mouse) continue
                             val cellWidth = latestCharWidth
                             val nearLineStart =
                                 cellWidth > 0f && down.position.x < cellWidth * 1.5f
@@ -3284,6 +3297,7 @@ private fun InputLayer(
                     awaitPointerEventScope {
                         while (true) {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            if (isDesktopPlatform() && down.type == PointerType.Mouse) continue
                             val downPos = down.position
                             var longPress = false
                             while (true) {
@@ -3426,6 +3440,7 @@ private fun HandleLayer(
     cursor: EditorCursorState,
     isReadOnly: Boolean,
     handlesVisible: Boolean = true,
+    showTouchHandles: Boolean = true,
     lines: List<String>,
     foldViewport: FoldViewport,
     lineLayouts: LineLayoutStore,
@@ -3433,7 +3448,7 @@ private fun HandleLayer(
     lineHeightPx: Float,
     fontSize: Int,
     theme: EditorTheme,
-    horizontalScrollOffset: Float,
+    scrollOffset: State<Float>,
     viewportWidthPx: Float = 0f,
     sliceCharWidthPx: Float = 0f,
     isWordWrap: Boolean = false,
@@ -3446,6 +3461,7 @@ private fun HandleLayer(
     onDragSelectionPreview: (SelectionRange?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val horizontalScrollOffset by scrollOffset
     // 拖拽开始时一次性捕获的锚点（未被拖拽的一端）
     var anchor by remember { mutableStateOf(0 to 0) }
     // 正在拖拽的一端当前映射到的行列（原始坐标，不经 normalize 交换）
@@ -3695,6 +3711,7 @@ val sliceStart: Int
         // 单一光标/手柄：以 colX 实时坐标为准，水珠与竖线画在同一套 Handle 里，
         // 不再另画 Canvas 插入符（避免「准光标 + 偏水珠」叠两层）。
         if (sel != null && !collapsed) {
+            if (!showTouchHandles) return@Box
             fun handlePos(isStartHandle: Boolean): Pair<Int, Int> {
                 if (!dragging || draggingWhich == DraggingHandle.None) {
                     return if (isStartHandle) {
@@ -3750,7 +3767,8 @@ val sliceStart: Int
                 hotspotXProvider = { colX(cursor.line, cursor.column) },
                 lineTopProvider = { rowTopY(cursor.line, cursor.column) },
                 lineHeightPx = lineHeightPx,
-                draggable = !isReadOnly,
+                draggable = !isReadOnly && showTouchHandles,
+                showDroplet = showTouchHandles,
                 onDragStart = {
                     beginDrag(cursor.line, cursor.column, DraggingHandle.None)
                 },
@@ -3774,6 +3792,7 @@ private fun DraggableHandle(
     lineHeightPx: Float,
     color: Color = SELECTION_HANDLE_COLOR,
     draggable: Boolean = true,
+    showDroplet: Boolean = true,
     onDragStart: () -> Unit = {},
     onDragEnd: () -> Unit = {},
     onDragTo: (viewportPos: Offset) -> Unit,
@@ -3872,7 +3891,7 @@ private fun DraggableHandle(
                 cap = StrokeCap.Round,
             )
             // 水珠接在行底，与竖线同 X
-            drawCircle(color = color, radius = ballR, center = Offset(cx, ballCenterY))
+            if (showDroplet) drawCircle(color = color, radius = ballR, center = Offset(cx, ballCenterY))
         }
     }
 }
@@ -3891,7 +3910,7 @@ private fun SystemSelectionToolbar(
     lineLayouts: LineLayoutStore,
     contentListState: LazyListState,
     lineHeightPx: Float,
-    horizontalScrollOffset: Float,
+    scrollOffset: State<Float>,
     viewportWidthPx: Float = 0f,
     sliceCharWidthPx: Float = 0f,
     isWordWrap: Boolean = false,
@@ -3926,13 +3945,15 @@ private fun SystemSelectionToolbar(
         onDispose { textToolbar.hide() }
     }
 
+    val verticalPosition =
+        if (visible) contentListState.firstVisibleItemIndex to contentListState.firstVisibleItemScrollOffset else null
+    val horizontalScrollOffset = if (visible) scrollOffset.value else 0f
     LaunchedEffect(
         visible,
         selection,
         caretPaste,
         layoutCoords,
-        contentListState.firstVisibleItemIndex,
-        contentListState.firstVisibleItemScrollOffset,
+        verticalPosition,
         horizontalScrollOffset,
         lines.size,
         foldViewport,
