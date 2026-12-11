@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import okio.FileSystem
@@ -2229,8 +2230,25 @@ class NativeEditorViewModel(
 
     fun pendingArchiveContent(): String? = stagedArchiveContent
 
+    private val saveLock = Mutex()
+    private val _isSaving = MutableStateFlow(false)
+    val isSaving = _isSaving.asStateFlow()
+
+    private suspend fun runSave(block: suspend () -> Boolean): Boolean {
+        if (!saveLock.tryLock()) return false
+        _isSaving.value = true
+        return try {
+            block()
+        } finally {
+            _isSaving.value = false
+            saveLock.unlock()
+        }
+    }
+
+    suspend fun save(): Boolean = runSave { saveDocument() }
+
     /** Saves to the original APK entry when present, or to the local document otherwise. */
-    suspend fun save(): Boolean {
+    private suspend fun saveDocument(): Boolean {
         val state = _state.value
         val path = state.filePath
         if (path.isBlank()) {
@@ -2266,7 +2284,6 @@ class NativeEditorViewModel(
                     originalLineSeparator = state.lineSeparator,
                 )
             }
-            _uiEvents.tryEmit(if (recompile) "校验通过，退出时确认写回 APK" else "已保存")
             if (!recompile) runCatching { fileBridge.onLocalSaved(path) }
             true
         } catch (e: Exception) {
@@ -2289,28 +2306,37 @@ class NativeEditorViewModel(
      * 另存为：把当前内容写入 [path]，并回写 filePath/fileName 与基线，使后续保存直接覆盖新路径。
      * @return true 表示写入成功
      */
-    suspend fun saveAs(path: String): Boolean {
+    suspend fun saveAs(path: String): Boolean = runSave { saveDocumentAs(path) }
+
+    private suspend fun saveDocumentAs(path: String): Boolean {
         val state = _state.value
-        val content = textForSave()
+        val text = state.content.getText()
+        val length = state.content.getLength()
+        val digest = state.content.contentDigest()
+        val content = LineSeparator.render(text, state.lineSeparator)
         val name = path.substringAfterLast('/').substringAfterLast('\\')
         return try {
             withContext(ioDispatcher) {
                 java.io.File(path).writeText(content, Charsets.UTF_8)
             }
-            setSourceContext(null, null)
-            _state.value =
-                state.copy(
+            val current = _state.value
+            if (current.filePath == state.filePath && current.sourceApkPath == state.sourceApkPath &&
+                current.sourceEntryName == state.sourceEntryName
+            ) {
+                setSourceContext(null, null)
+                _state.value = current.copy(
                     sourceApkPath = null,
                     sourceEntryName = null,
-                    isModified = false,
-                    originalText = LineSeparator.normalize(state.content.getText()),
-                    baselineLength = state.content.getLength(),
-                    baselineDigest = state.content.contentDigest(),
+                    isModified = current.content.getLength() != length ||
+                        current.content.contentDigest() != digest || current.lineSeparator != state.lineSeparator,
+                    originalText = LineSeparator.normalize(text),
+                    baselineLength = length,
+                    baselineDigest = digest,
                     originalLineSeparator = state.lineSeparator,
                     filePath = path,
                     fileName = name,
                 )
-            _uiEvents.tryEmit("已保存至：$path")
+            }
             true
         } catch (e: Exception) {
             _uiEvents.tryEmit("保存失败：${e.message}")

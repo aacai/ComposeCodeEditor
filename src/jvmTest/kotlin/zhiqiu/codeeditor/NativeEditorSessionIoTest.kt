@@ -1,6 +1,8 @@
 package zhiqiu.codeeditor
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -193,6 +195,40 @@ class NativeEditorSessionIoTest {
             assertFalse(viewModel.state.value.isModified)
             assertEquals("fun a() {\n  x = 1\n}\nfun b()\n", file.readText(Charsets.UTF_8))
         }
+
+    @Test
+    fun saveStaysBusyDuringHostWriteAndRejectsDuplicateRequests() = runTest {
+        write("original")
+        val finish = CompletableDeferred<Unit>()
+        var saves = 0
+        val bridge = object : EditorFileBridge {
+            override suspend fun onLocalSaved(path: String) {
+                saves++
+                finish.await()
+            }
+
+            override fun recompile(apkPath: String, entryName: String, content: String): Result<Unit> =
+                error("Expected a local save")
+        }
+        val editor = NativeEditorViewModel(defaultDispatcher = testDispatcher, ioDispatcher = testDispatcher, fileBridge = bridge)
+        editor.loadDraft("first edit", file.absolutePath)
+        advanceUntilIdle()
+        val pending = async { editor.save() }
+        advanceUntilIdle()
+        assertTrue(editor.isSaving.value)
+        assertFalse(editor.save())
+        assertEquals(1, saves)
+        assertEquals("first edit", file.readText())
+        editor.loadDraft("second edit", file.absolutePath)
+        advanceUntilIdle()
+        assertTrue(editor.state.value.isModified)
+        finish.complete(Unit)
+        assertTrue(pending.await())
+        assertFalse(editor.isSaving.value)
+        assertTrue(editor.state.value.isModified)
+        assertTrue(editor.save())
+        assertFalse(editor.state.value.isModified)
+    }
 
     @Test
     fun archiveSaveRejectsInvalidXmlAndStagesValidXmlWithoutWriting() = runTest {
