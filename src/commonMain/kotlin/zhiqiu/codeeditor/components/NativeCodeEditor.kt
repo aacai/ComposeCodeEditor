@@ -431,8 +431,9 @@ fun NativeCodeEditor(
 ) {
     val density = LocalDensity.current
     val codeFont = remember(state.fontFamilyId) { resolveEditorFont(state.fontFamilyId) }
-    val lineHeightPx = with(density) { state.fontSize.sp.toPx() } * 1.5f
+    val lineHeightPx = with(density) { (state.fontSize.sp.toPx() * 1.5f).roundToInt().toFloat() }
     val lineHeightDp = with(density) { lineHeightPx.toDp() }
+    val lineHeightSp = with(density) { lineHeightPx.toSp() }
     val foldingEnabled = state.performanceMode.enableCodeFolding
 
     val lineNumberListState = rememberLazyListState()
@@ -920,9 +921,6 @@ fun NativeCodeEditor(
     ) {
         Row(modifier = Modifier.fillMaxHeight()) {
             // ---- 行号栏（虚拟化）：禁止独立滚动，只跟随编辑区 ----
-            // 当前行高亮直接作为行号项自己的背景（见下方 items）：高亮矩形与行号文字
-            // 同属一个行盒，天然像素级对齐；用独立覆盖层按行高估算位置时，
-            // 行号列与编辑区是两套滚动偏移，滚动中/小数行高下都会错开，移动后还会残留旧位置。
             Box(
                 modifier =
                     Modifier
@@ -930,9 +928,6 @@ fun NativeCodeEditor(
                         .fillMaxHeight()
                         .background(theme.background),
             ) {
-                // 当前行高亮直接画在行号项内部（见下方 items）：高亮矩形与行号文字同属一个 Row，
-                // 天然像素级对齐；用独立覆盖层按「行号差 × 行高」估位置时，
-                // 行号列与编辑区滚动是两套偏移，滚动中/小数行高下都会错开。
                 val isReadOnly = state.isReadOnly
                 LazyColumn(
                     state = lineNumberListState,
@@ -953,23 +948,16 @@ fun NativeCodeEditor(
                         val isFirstRow = rowInLine == 0
                         val canFold = isFirstRow && logicalIndex in foldableStarts
                         val isCollapsed = isFirstRow && logicalIndex in state.collapsedFolds
-                        // 当前行高亮长在本项内部：只有「是否当前行」真的翻转的项才重组，
-                        // 其余可见行读到同一个 false 不会重绘。
-                        val isCurrentRow =
-                            remember(visIndex) {
-                                derivedStateOf {
-                                    isFirstRow &&
-                                        !latestHasSelection &&
-                                        cursor.line == logicalIndex
-                                }
-                            }
+                        val isCurrentLine by remember(logicalIndex, isFirstRow) {
+                            derivedStateOf { isFirstRow && cursor.line == logicalIndex }
+                        }
                         Row(
                             modifier =
                                 Modifier
                                     .width(lineNumberWidth)
                                     .height(lineHeightDp)
                                     .then(
-                                        if (isCurrentRow.value) {
+                                        if (isCurrentLine && !latestHasSelection) {
                                             Modifier.background(theme.currentLineBackground)
                                         } else {
                                             Modifier
@@ -991,10 +979,10 @@ fun NativeCodeEditor(
                                     BasicText(
                                         text = (logicalIndex + 1).toString(),
                                         style = TextStyle(
-                                            color = theme.lineNumber,
+                                            color = if (isCurrentLine) theme.lineNumberActive else theme.lineNumber,
                                             fontSize = state.fontSize.sp,
                                             fontFamily = codeFont,
-                                            lineHeight = lineHeightDp.value.sp,
+                                            lineHeight = lineHeightSp,
                                             textAlign = TextAlign.End,
                                         ),
                                         modifier =
@@ -1044,36 +1032,6 @@ fun NativeCodeEditor(
                                 }
                             }
                         }
-                    }
-                }
-                // 顶部覆盖层：仅在此绘制「活动行号」
-                if (showLineNumbers) {
-                    Box(
-                        modifier =
-                            Modifier
-                                .offset {
-                                    val lnFirstIndex = lineNumberListState.firstVisibleItemIndex
-                                    val lnFirstOffset = lineNumberListState.firstVisibleItemScrollOffset
-                                    val vis =
-                                        wrapRowsLayoutState.firstRowOf(
-                                            latestFoldViewport.nearestVisibleAtOrBefore(cursor.line),
-                                        )
-                                    IntOffset(
-                                        0,
-                                        if (vis < 0) -10_000
-                                        else ((-lnFirstOffset).toFloat() + (vis - lnFirstIndex) * lineHeightPx).roundToInt()
-                                    )
-                                }.width(lineNumberWidth - foldGutterWidth)
-                                .height(lineHeightDp),
-                        contentAlignment = Alignment.CenterEnd,
-                    ) {
-                        // 独立小组件读 cursor.line：把重组范围收敛到这一个 Text
-                        ActiveLineNumberText(
-                            cursor = cursor,
-                            color = theme.lineNumberActive,
-                            fontSize = state.fontSize.sp,
-                            lineHeight = lineHeightDp.value.sp,
-                        )
                     }
                 }
             }
@@ -1757,7 +1715,7 @@ fun NativeCodeEditor(
                                 // 而且它的 Y 靠「行号差 × 行高」估算，与真实排版总有亚像素偏差。
                                 // 放在行盒里既不会残留，也与行号栏的高亮（同样长在行号项里）严格同一行盒。
                                 val currentRowAlpha =
-                                    remember(visIndex) {
+                                    remember(logicalIndex) {
                                         derivedStateOf {
                                             if (latestHasSelection) {
                                                 0f
@@ -1797,7 +1755,7 @@ fun NativeCodeEditor(
                                                 }
                                                 .width(contentWidth)
                                                 .height(lineHeightDp),
-                                        // 与行号列保持一致：行号项（以及活动行号覆盖层）都按行盒居中。
+                                        // 行号和正文都在各自的行盒中垂直居中。
                                         // 字体实际行高小于 lineHeightDp 时，顶部对齐会让内容比行号高约 3px，
                                         // 视觉上就是「高亮行的蓝色文字偏上」。
                                         contentAlignment = Alignment.CenterStart,
@@ -1806,8 +1764,7 @@ fun NativeCodeEditor(
                                         line = line,
                                         lineIndex = logicalIndex,
                                         fontSize = state.fontSize,
-                                        lineHeightSp =
-                                            lineHeightDp.value.sp,
+                                        lineHeightSp = lineHeightSp,
                                         theme = theme,
                                         highlightCache =
                                         highlightCache,
@@ -1934,7 +1891,7 @@ fun NativeCodeEditor(
                                 lines = lines,
                                 tabSize = state.tabSize,
                                 fontSize = state.fontSize,
-                                lineHeightSp = lineHeightDp.value.sp,
+                                lineHeightSp = lineHeightSp,
                                 theme = theme,
                                 focusRequester = focusRequester,
                                 lineLayouts = lineLayouts,
@@ -2686,30 +2643,6 @@ private fun FoldEllipsisBadge(
             maxLines = 1,
         )
     }
-}
-
-/**
- * 行号列活动行号：独立小组件读 [EditorCursorState.line]，
- * 把光标换行时的重组范围收敛到这一个 Text（而非整个编辑器作用域）。
- */
-@Composable
-private fun ActiveLineNumberText(
-    cursor: EditorCursorState,
-    color: Color,
-    fontSize: TextUnit,
-    lineHeight: TextUnit,
-) {
-    BasicText(
-        text = (cursor.line + 1).toString(),
-        style = TextStyle(
-            color = color,
-            fontSize = fontSize,
-            fontFamily = LocalEditorFont.current,
-            lineHeight = lineHeight,
-            textAlign = TextAlign.End,
-        ),
-        modifier = Modifier.fillMaxWidth().padding(end = 4.dp),
-    )
 }
 
 /**

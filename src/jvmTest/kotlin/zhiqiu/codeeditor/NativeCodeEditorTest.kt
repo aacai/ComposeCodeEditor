@@ -8,11 +8,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -1228,16 +1230,21 @@ class NativeCodeEditorTest {
                     onSelectionUpdated = { _, _ -> },
                     onSelectionCleared = {},
                     onFontSizeChanged = {},
-                    onSelectLine = { selectedLine = it },
+                    onSelectLine = {
+                        selectedLine = it
+                        cursor.line = it
+                    },
                     highlightCache = cache,
                     theme = EditorTheme.dark()
             )
         }
         awaitIdle()
+        onAllNodesWithText("1", useUnmergedTree = true).assertCountEquals(1)
         onNodeWithTag("editor-linenum-1").assertExists()
         onNodeWithTag("editor-linenum-1").performClick()
         awaitIdle()
         assertEquals(1, selectedLine, "点击第二行行号应触发 onSelectLine(1)")
+        onAllNodesWithText("2", useUnmergedTree = true).assertCountEquals(1)
     }
 
     /**
