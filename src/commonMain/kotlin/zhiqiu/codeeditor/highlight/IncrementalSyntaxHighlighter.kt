@@ -37,6 +37,11 @@ object IncrementalHighlighterProvider : SyntaxHighlighterProvider {
         if (language == EditorLanguage.Yaml) {
             return RegexIncrementalHighlighter(createSyntaxHighlighter(language))
         }
+        // Markdown 用专用逐行高亮器：标题/引用/列表/代码块/链接/强调的 token 映射
+        // 比 tree-sitter 通用节点名更贴合编辑器主题，且各端行为一致。
+        if (language == EditorLanguage.Markdown) {
+            return RegexIncrementalHighlighter(createSyntaxHighlighter(language))
+        }
         // 其它语言桌面返回真 Tree-sitter 高亮器；平台无对应 grammar 时返回 null，
         // 这里回退逐行正则高亮，编辑器行为不变。
         val ts = createTreeSitterHighlighter(language)

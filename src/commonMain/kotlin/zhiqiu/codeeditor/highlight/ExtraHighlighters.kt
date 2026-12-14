@@ -1,7 +1,7 @@
 package zhiqiu.codeeditor.highlight
 import zhiqiu.codeeditor.EditorLanguage
 /**
- * 非通用（基于正则规则无法优雅表达）语言的语法高亮器集合：Ini / Smali / Log。 它们都实现 [SyntaxHighlighter]，与
+ * 非通用（基于正则规则无法优雅表达）语言的语法高亮器集合：Ini / Smali / Log / Markdown。 它们都实现 [SyntaxHighlighter]，与
  * [RegexSyntaxHighlighter] 可互换使用。
  */
 
@@ -830,5 +830,6 @@ internal fun createSyntaxHighlighter(language: EditorLanguage): SyntaxHighlighte
             EditorLanguage.Smali -> SmaliSyntaxHighlighter()
             EditorLanguage.Log -> LogSyntaxHighlighter()
             EditorLanguage.XML -> XmlSyntaxHighlighter()
+            EditorLanguage.Markdown -> MarkdownSyntaxHighlighter()
             else -> RegexSyntaxHighlighter(HighlightRules.forLanguage(language))
         }
