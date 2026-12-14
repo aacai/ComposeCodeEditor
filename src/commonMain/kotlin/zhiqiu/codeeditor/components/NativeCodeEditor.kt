@@ -104,7 +104,9 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import zhiqiu.applewidgets.kmp.oink.basic.OinkHorizontalScrollbar
 import zhiqiu.applewidgets.kmp.oink.basic.OinkIcon
+import zhiqiu.applewidgets.kmp.oink.basic.OinkLazyColumnScrollbar
 import zhiqiu.codeeditor.generated.resources.Res
 import zhiqiu.codeeditor.generated.resources.editor_translate
 import kotlinx.coroutines.delay
@@ -270,6 +272,12 @@ private fun wrapRowRange(lineLen: Int, r: Int, visCols: Int): Pair<Int, Int> =
     IncrementalWordWrap.rowRange(lineLen, r, visCols)
 
 private val SELECTION_HANDLE_COLOR = Color(0xFF2196F3)
+
+/** 行号栏留白与折叠列尺寸：紧凑但保留数字与折叠箭头的可读间距。 */
+private val LINE_NUMBER_GUTTER_LEADING_PADDING = 8.dp
+private val LINE_NUMBER_GUTTER_TRAILING_PADDING = 2.dp
+private val FOLD_GUTTER_WIDTH = 12.dp
+private val FOLD_ICON_SIZE = 12.dp
 
 private const val MAX_LINES_FOR_MEASURE_WIDTH = 20_000
 
@@ -514,9 +522,9 @@ fun NativeCodeEditor(
 
     val digitCount = maxOf(1, lineCount.toString().length)
     val textMeasurer = rememberTextMeasurer()
-    val foldGutterWidth = if (foldingEnabled) 16.dp else 0.dp
+    val foldGutterWidth = if (foldingEnabled) FOLD_GUTTER_WIDTH else 0.dp
     // 行号栏宽度按当前字号下实际等宽数字字形测量，避免放大字号后行号被裁切（FR-1）；
-    // 额外预留 24.dp 留白，避免默认字号下视觉过窄（FR-2）。随 fontSize / digitCount 缓存，滚动不重测。
+    // 左右只保留 LEADING / TRAILING 两段紧凑留白（FR-2）。随 fontSize / digitCount 缓存，滚动不重测。
     val lineNumberWidth by remember(state.fontSize, digitCount, density, foldGutterWidth, gutterAdornmentWidth, showLineNumbers, codeFont) {
         val style = TextStyle(fontSize = state.fontSize.sp, fontFamily = codeFont)
         val digitWidth = if (showLineNumbers) {
@@ -527,7 +535,9 @@ fun NativeCodeEditor(
         } else {
             0
         }
-        val dp = with(density) { digitWidth.toDp() + if (showLineNumbers) 24.dp else 0.dp } + foldGutterWidth + gutterAdornmentWidth
+        val gutterPadding =
+            if (showLineNumbers) LINE_NUMBER_GUTTER_LEADING_PADDING + LINE_NUMBER_GUTTER_TRAILING_PADDING else 0.dp
+        val dp = with(density) { digitWidth.toDp() + gutterPadding } + foldGutterWidth + gutterAdornmentWidth
         mutableStateOf(dp)
     }
 
@@ -962,8 +972,7 @@ fun NativeCodeEditor(
                                         } else {
                                             Modifier
                                         },
-                                    )
-                                    .padding(end = 2.dp),
+                                    ),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (gutterAdornment != null) {
@@ -993,7 +1002,7 @@ fun NativeCodeEditor(
                                                     if (!isReadOnly) focusRequestTick++
                                                 }
                                                 .testTag("editor-linenum-$logicalIndex")
-                                                .padding(end = 2.dp),
+                                                .padding(end = LINE_NUMBER_GUTTER_TRAILING_PADDING),
                                     )
                                 } else {
                                     Box(modifier = Modifier.weight(1f))
@@ -1026,7 +1035,7 @@ fun NativeCodeEditor(
                                             },
                                             contentDescription = if (isCollapsed) "Expand" else "Collapse",
                                             tint = theme.lineNumber,
-                                            size = 14.dp,
+                                            size = FOLD_ICON_SIZE,
                                         )
                                     }
                                 }
@@ -1309,8 +1318,8 @@ fun NativeCodeEditor(
                         } else {
                             Modifier
                         }
-                    LazyColumnScrollbar(
-                        listState = contentListState,
+                    OinkLazyColumnScrollbar(
+                        state = contentListState,
                         autoHide = true,
                         contentModifier = Modifier.fillMaxSize().then(textInputModifier),
                     ) {
@@ -2042,13 +2051,12 @@ fun NativeCodeEditor(
 
                     // 底部横向滚动条：非换行模式下可视化横向滚动位置并支持拖拽（FR-008/FR-009）。
                     if (!state.isWordWrap) {
-                        HorizontalScrollbar(
-                            scrollState = horizontalScrollState,
+                        OinkHorizontalScrollbar(
+                            state = horizontalScrollState,
                             modifier =
                                 Modifier
                                     .align(Alignment.BottomStart)
-                                    .fillMaxWidth()
-                                    .height(8.dp),
+                                    .fillMaxWidth(),
                         )
                     }
 

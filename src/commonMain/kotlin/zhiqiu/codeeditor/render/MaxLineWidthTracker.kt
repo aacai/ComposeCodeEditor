@@ -102,8 +102,14 @@ class MaxLineWidthTracker {
             cellWidthPx: Float,
             wideCharWidthPx: Float,
         ): Float {
-            var w = 0.0
-            for (i in line.indices) {
+            if (line.isEmpty()) return 0f
+            // 超长 ASCII 行走乘法快路径，避免编辑时逐字符累加造成输入延迟。
+            var firstWide = 0
+            while (firstWide < line.length && line[firstWide].code <= 0x7F) firstWide++
+            if (firstWide == line.length) return line.length * cellWidthPx
+
+            var w = firstWide * cellWidthPx.toDouble()
+            for (i in firstWide until line.length) {
                 w += if (line[i].code > 0x7F) wideCharWidthPx.toDouble() else cellWidthPx.toDouble()
             }
             return w.toFloat()
