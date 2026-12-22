@@ -24,6 +24,8 @@ enum class EditorLanguage(
     Rust(listOf("rs")),
     Swift(listOf("swift")),
     Shell(listOf("sh", "bash", "zsh")),
+    Batch(listOf("bat", "cmd")),
+    PowerShell(listOf("ps1", "psm1", "psd1")),
     SQL(listOf("sql")),
     Markdown(listOf("md", "markdown")),
     Log(listOf("log", "logcat")),
@@ -88,6 +90,8 @@ val EditorLanguage.displayName: String
             EditorLanguage.Rust -> "Rust"
             EditorLanguage.Swift -> "Swift"
             EditorLanguage.Shell -> "Shell"
+            EditorLanguage.Batch -> "Batch"
+            EditorLanguage.PowerShell -> "PowerShell"
             EditorLanguage.SQL -> "SQL"
             EditorLanguage.Markdown -> "Markdown"
             EditorLanguage.Log -> "Log"

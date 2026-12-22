@@ -1238,6 +1238,17 @@ class NativeEditorCoreTest {
     }
 
     @Test
+    fun testBatchAndPowerShellExtensions() {
+        assertEquals(EditorLanguage.Batch, EditorLanguage.fromExtension("bat"))
+        assertEquals(EditorLanguage.Batch, EditorLanguage.fromExtension("cmd"))
+        assertEquals(EditorLanguage.PowerShell, EditorLanguage.fromExtension("ps1"))
+        assertEquals(EditorLanguage.PowerShell, EditorLanguage.fromExtension("psm1"))
+        assertEquals(EditorLanguage.PowerShell, EditorLanguage.fromExtension("psd1"))
+        assertEquals(EditorLanguage.Batch, EditorLanguage.fromFileName("C:\\scripts\\build.BAT"))
+        assertEquals(EditorLanguage.PowerShell, EditorLanguage.fromFileName("profile.ps1"))
+    }
+
+    @Test
     fun testSQLExtension() {
         assertEquals(EditorLanguage.SQL, EditorLanguage.fromExtension("sql"))
     }

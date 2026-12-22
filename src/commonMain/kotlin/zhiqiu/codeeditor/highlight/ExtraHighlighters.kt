@@ -821,9 +821,320 @@ internal class LogSyntaxHighlighter : SyntaxHighlighter {
     }
 }
 
+/**
+ * Windows 批处理高亮：REM / :: 注释、:label、%VAR% / !VAR! 变量、
+ * 命令关键字、引号字符串与管道/重定向操作符。
+ */
+internal class BatchSyntaxHighlighter : SyntaxHighlighter {
+    private val keywords =
+            setOf(
+                    "if", "else", "for", "in", "do", "goto", "call", "exit", "set",
+                    "setlocal", "endlocal", "echo", "cd", "pushd", "popd", "shift",
+                    "start", "title", "pause", "rem", "defined", "exist", "not",
+                    "equ", "neq", "lss", "leq", "gtr", "geq", "errorlevel",
+                    "cmdextversion", "choice", "assoc", "attrib", "copy", "del",
+                    "dir", "erase", "md", "mkdir", "move", "rd", "rmdir", "ren",
+                    "rename", "type", "find", "findstr", "sort", "taskkill",
+                    "timeout", "where", "ver", "cls", "enabledelayedexpansion",
+                    "enableextensions", "disableextensions",
+            )
+    private val identRegex = Regex("[A-Za-z_][A-Za-z0-9_]*")
+    private val numberRegex = Regex("""\b\d+\b""")
+    private val operatorChars = setOf('|', '&', '>', '<', '=', '^', '(', ')', ',', ';')
+
+    override fun tokenize(
+            line: String,
+            prevState: HighlightState?,
+    ): Pair<List<Token>, HighlightState> {
+        val tokens = mutableListOf<Token>()
+        val n = line.length
+        var pos = 0
+        while (pos < n && line[pos].isWhitespace()) pos++
+
+        // 行首命令：@ 只是回显抑制；:: 与 REM 是行注释，:label 是跳转标签
+        val commandStart = if (line.getOrNull(pos) == '@') pos + 1 else pos
+        val head = line.substring(commandStart).lowercase()
+        if (head.startsWith("::") ||
+                head == "rem" ||
+                head.startsWith("rem ") ||
+                head.startsWith("rem\t")
+        ) {
+            tokens.add(Token(pos, n, TokenType.Comment))
+            return Pair(tokens, HighlightState())
+        }
+        if (line.getOrNull(commandStart) == ':') {
+            tokens.add(Token(pos, n, TokenType.Type))
+            return Pair(tokens, HighlightState())
+        }
+
+        while (pos < n) {
+            val c = line[pos]
+            when {
+                c.isWhitespace() -> pos++
+                c == '"' -> {
+                    val end = line.indexOf('"', pos + 1).takeIf { it >= 0 }?.plus(1) ?: n
+                    tokens.add(Token(pos, end, TokenType.String))
+                    pos = end
+                }
+                c == '%' || c == '!' -> {
+                    val end = scanVariable(line, pos)
+                    tokens.add(Token(pos, end, TokenType.Parameter))
+                    pos = end
+                }
+                c == '@' -> {
+                    tokens.add(Token(pos, pos + 1, TokenType.Operator))
+                    pos++
+                }
+                c == '^' -> {
+                    val end = minOf(pos + 2, n)
+                    tokens.add(Token(pos, end, TokenType.Operator))
+                    pos = end
+                }
+                c in operatorChars -> {
+                    tokens.add(Token(pos, pos + 1, TokenType.Operator))
+                    pos++
+                }
+                c.isLetter() || c == '_' -> {
+                    val match = identRegex.find(line, pos)
+                    if (match != null && match.range.first == pos) {
+                        val end = match.range.last + 1
+                        val word = line.substring(pos, end).lowercase()
+                        tokens.add(
+                                Token(
+                                        pos,
+                                        end,
+                                        if (word in keywords) TokenType.Keyword else TokenType.Plain
+                                )
+                        )
+                        pos = end
+                    } else {
+                        tokens.add(Token(pos, pos + 1, TokenType.Plain))
+                        pos++
+                    }
+                }
+                c.isDigit() -> {
+                    val match = numberRegex.find(line, pos)
+                    if (match != null && match.range.first == pos) {
+                        val end = match.range.last + 1
+                        tokens.add(Token(pos, end, TokenType.Number))
+                        pos = end
+                    } else {
+                        tokens.add(Token(pos, pos + 1, TokenType.Plain))
+                        pos++
+                    }
+                }
+                else -> {
+                    tokens.add(Token(pos, pos + 1, TokenType.Plain))
+                    pos++
+                }
+            }
+        }
+        return Pair(tokens, HighlightState())
+    }
+
+    private fun scanVariable(line: String, start: Int): Int {
+        val marker = line[start]
+        var i = start + 1
+        if (i >= line.length) return i
+        // %~dp0 一类的路径修饰变量
+        if (line[i] == '~') {
+            i++
+            while (i < line.length && line[i].isLetter()) i++
+            if (i < line.length && line[i].isDigit()) i++
+            return i
+        }
+        // %1 / %* 一类的位置参数
+        if (line[i].isDigit() || line[i] == '*') return i + 1
+        while (i < line.length && (line[i].isLetterOrDigit() || line[i] == '_')) i++
+        if (i < line.length && line[i] == marker) i++
+        return i
+    }
+}
+
+/**
+ * PowerShell 高亮：# 行注释、<# #> 块注释、$变量、here-string（@" "@ / @' '@）、
+ * 反引号转义、cmdlet 名称（- 连接词）与 -eq/-match 等比较操作符。
+ */
+internal class PowerShellSyntaxHighlighter : SyntaxHighlighter {
+    private val keywords =
+            setOf(
+                    "function", "filter", "param", "begin", "process", "end", "if",
+                    "elseif", "else", "switch", "foreach", "for", "while", "do",
+                    "until", "break", "continue", "return", "try", "catch", "finally",
+                    "throw", "class", "enum", "using", "namespace", "in", "from",
+                    "where", "when", "default", "new", "static", "hidden", "exit",
+                    "true", "false", "null",
+            )
+    private val operators =
+            listOf(
+                            "-notlike", "-notmatch", "-notcontains", "-contains", "-replace",
+                            "-isnot", "-notin", "-like", "-match",
+                            "-and", "-or", "-not", "-xor", "-eq", "-ne", "-gt", "-ge", "-lt",
+                            "-le", "-in", "-is", "-as", "-join", "-split", "-f",
+                    )
+                    .sortedByDescending { it.length }
+    private val identRegex = Regex("""[A-Za-z_][A-Za-z0-9_-]*""")
+    private val numberRegex =
+            Regex("""0[xX][0-9a-fA-F]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?[lLdDfF]?""")
+
+    override fun tokenize(
+            line: String,
+            prevState: HighlightState?,
+    ): Pair<List<Token>, HighlightState> {
+        val tokens = mutableListOf<Token>()
+        val n = line.length
+        var pos = 0
+
+        // here-string 跨行延续：openString 存结束符（"@ 或 '@）
+        prevState?.openString?.let { closing ->
+            val end = line.indexOf(closing)
+            if (end < 0) {
+                tokens.add(Token(0, n, TokenType.String))
+                return Pair(tokens, HighlightState(openString = closing))
+            }
+            tokens.add(Token(0, end + closing.length, TokenType.String))
+            pos = end + closing.length
+        }
+        // <# #> 块注释跨行延续
+        if ((prevState?.commentDepth ?: 0) > 0) {
+            val end = line.indexOf("#>")
+            if (end < 0) {
+                tokens.add(Token(pos, n, TokenType.Comment))
+                return Pair(tokens, HighlightState(commentDepth = 1))
+            }
+            tokens.add(Token(pos, end + 2, TokenType.Comment))
+            pos = end + 2
+        }
+
+        while (pos < n) {
+            val c = line[pos]
+            when {
+                line.startsWith("<#", pos) -> {
+                    val end = line.indexOf("#>", pos + 2)
+                    if (end < 0) {
+                        tokens.add(Token(pos, n, TokenType.Comment))
+                        return Pair(tokens, HighlightState(commentDepth = 1))
+                    }
+                    tokens.add(Token(pos, end + 2, TokenType.Comment))
+                    pos = end + 2
+                }
+                c == '#' -> {
+                    tokens.add(Token(pos, n, TokenType.Comment))
+                    break
+                }
+                line.startsWith("@\"", pos) || line.startsWith("@'", pos) -> {
+                    val closing = if (line[pos + 1] == '"') "\"@" else "'@"
+                    val end = line.indexOf(closing, pos + 2)
+                    if (end < 0) {
+                        tokens.add(Token(pos, n, TokenType.String))
+                        return Pair(tokens, HighlightState(openString = closing))
+                    }
+                    tokens.add(Token(pos, end + 2, TokenType.String))
+                    pos = end + 2
+                }
+                c == '"' || c == '\'' -> {
+                    val end = scanQuoted(line, pos)
+                    tokens.add(Token(pos, end, TokenType.String))
+                    pos = end
+                }
+                c == '$' -> {
+                    val end = scanVariable(line, pos)
+                    tokens.add(Token(pos, end, TokenType.Parameter))
+                    pos = end
+                }
+                c == '-' && pos + 1 < n && line[pos + 1].isLetter() -> {
+                    val op = operators.firstOrNull { line.startsWith(it, pos) }
+                    val end = if (op != null) pos + op.length else pos + 1
+                    tokens.add(Token(pos, end, TokenType.Operator))
+                    pos = end
+                }
+                c.isLetter() || c == '_' -> {
+                    val match = identRegex.find(line, pos)
+                    if (match != null && match.range.first == pos) {
+                        val end = match.range.last + 1
+                        val word = line.substring(pos, end)
+                        val lower = word.lowercase()
+                        val type =
+                                when {
+                                    lower in keywords -> TokenType.Keyword
+                                    word.contains('-') -> TokenType.Function
+                                    else -> TokenType.Plain
+                                }
+                        tokens.add(Token(pos, end, type))
+                        pos = end
+                    } else {
+                        tokens.add(Token(pos, pos + 1, TokenType.Plain))
+                        pos++
+                    }
+                }
+                c.isDigit() -> {
+                    val match = numberRegex.find(line, pos)
+                    if (match != null && match.range.first == pos) {
+                        val end = match.range.last + 1
+                        tokens.add(Token(pos, end, TokenType.Number))
+                        pos = end
+                    } else {
+                        tokens.add(Token(pos, pos + 1, TokenType.Plain))
+                        pos++
+                    }
+                }
+                c == '`' -> {
+                    val end = minOf(pos + 2, n)
+                    tokens.add(Token(pos, end, TokenType.Operator))
+                    pos = end
+                }
+                c in "|&;=(){}[],.:+" -> {
+                    tokens.add(Token(pos, pos + 1, TokenType.Operator))
+                    pos++
+                }
+                else -> {
+                    tokens.add(Token(pos, pos + 1, TokenType.Plain))
+                    pos++
+                }
+            }
+        }
+        return Pair(tokens, HighlightState())
+    }
+
+    private fun scanQuoted(line: String, start: Int): Int {
+        val quote = line[start]
+        var i = start + 1
+        while (i < line.length) {
+            if (line[i] == '`' && i + 1 < line.length) {
+                i += 2
+                continue
+            }
+            if (line[i] == quote) {
+                // PowerShell 用两个连续引号表示一个字面引号
+                if (i + 1 < line.length && line[i + 1] == quote) {
+                    i += 2
+                    continue
+                }
+                return i + 1
+            }
+            i++
+        }
+        return line.length
+    }
+
+    private fun scanVariable(line: String, start: Int): Int {
+        var i = start + 1
+        if (i >= line.length) return i
+        if (line[i] == '{') {
+            val close = line.indexOf('}', i + 1)
+            return if (close < 0) line.length else close + 1
+        }
+        if (line[i] == '_') return i + 1
+        while (i < line.length && (line[i].isLetterOrDigit() || line[i] == '_')) i++
+        return i
+    }
+}
+
 /** 根据语言创建对应的语法高亮器：Ini/Toml/Yaml/Smali/Log/XML 使用专用实现，其余走通用正则高亮器。 */
 internal fun createSyntaxHighlighter(language: EditorLanguage): SyntaxHighlighter =
         when (language) {
+            EditorLanguage.Batch -> BatchSyntaxHighlighter()
+            EditorLanguage.PowerShell -> PowerShellSyntaxHighlighter()
             EditorLanguage.Ini -> IniSyntaxHighlighter()
             EditorLanguage.Toml -> TomlSyntaxHighlighter()
             EditorLanguage.Yaml -> YamlSyntaxHighlighter()
